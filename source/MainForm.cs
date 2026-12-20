@@ -39,7 +39,9 @@ internal sealed partial class MainForm : Form
         Resize += (_, _) => { if (initialize) { UpdateSystemPageActivation(); UpdateTimer(); if (ListVisible) RenderList(); } };
         Shown += async (_, _) =>
         {
-            if (startInTray && trayIcon?.Visible == true) Hide();
+            // Keep the old fallback: without a tray icon, show the window unless a
+            // registered main hotkey still provides a way to reopen it.
+            if (startInTray && (trayIcon?.Visible == true || mainHotkeyRegistered)) Hide();
             if (restoreOnStartup)
             {
                 EnsureUiContext();

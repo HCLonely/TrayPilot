@@ -10,6 +10,7 @@ internal sealed partial class MainForm
     int startupQueryVersion;
     internal const int TrayPageSize = 10;
     bool exitRequested, hotkeyWarning;
+    bool mainHotkeyRegistered;
 
     void SetupShell(bool initialize) { if (initialize) InitializeTray(); }
     void InitializeTray()
@@ -71,7 +72,11 @@ internal sealed partial class MainForm
         DisposeProgramHotkeys();
         showAllHotkey.Dispose(); mainHotkey.Dispose(); hideRulesHotkey.Dispose();
         hotkeyWarning = !showAllHotkey.TrySet(controller.Saved.ShowAllHotkeyEnabled, (Keys)controller.Saved.ShowAllHotkey);
-        hotkeyWarning |= !mainHotkey.TrySet(controller.Saved.MainHotkeyEnabled, (Keys)controller.Saved.MainHotkey);
+        // TrySet returns true when disabled, so only count an enabled and registered
+        // main hotkey as a way back into a windowless, trayless background session.
+        bool mainHotkeySet = mainHotkey.TrySet(controller.Saved.MainHotkeyEnabled, (Keys)controller.Saved.MainHotkey);
+        mainHotkeyRegistered = controller.Saved.MainHotkeyEnabled && mainHotkeySet;
+        hotkeyWarning |= !mainHotkeySet;
         hotkeyWarning |= !hideRulesHotkey.TrySet(controller.Saved.HideRulesHotkeyEnabled, (Keys)controller.Saved.HideRulesHotkey);
         RegisterProgramHotkeys();
     }
