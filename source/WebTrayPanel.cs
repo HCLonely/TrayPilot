@@ -60,6 +60,7 @@ internal sealed partial class MainForm
             if (closing || view.IsDisposed || !ReferenceEquals(view, webTrayView)) return;
             var core = view.CoreWebView2;
             PinWebViewScale(view, Math.Max(96, panel.DeviceDpi));
+            ApplyTrayAppearance(webReady ? webAppearance : new WebAppearance(controller.Saved.UiScale, controller.Saved.FontFamily, controller.Saved.FontSize));
             core.Settings.AreHostObjectsAllowed = false; core.Settings.AreDefaultContextMenusEnabled = false; core.Settings.AreDefaultScriptDialogsEnabled = false;
             core.Settings.IsStatusBarEnabled = false; core.Settings.AreDevToolsEnabled = WebReadOnlyPreview;
             string bootstrap = "data:text/html;charset=utf-8;base64," + Convert.ToBase64String(WebDocumentBytes("tray.html"));
@@ -97,11 +98,15 @@ internal sealed partial class MainForm
         if (panel == null || view == null) { OpenMainWindow(); return; }
         var screen = Screen.FromPoint(anchor).WorkingArea;
         int scale = panel.DeviceDpi;
-        int px(int value) => value * scale / 96;
-        webTrayCapacity = Math.Clamp((int)((screen.Height / (scale / 96d) - 420) / 48), 1, TrayPageSize);
+        // Follow the main window zoom. Enlarge the popup physically as well, otherwise
+        // ZoomFactor would shrink the CSS viewport and wrap the footer buttons again.
+        double zoom = (webReady ? webAppearance.UiScale : controller.Saved.UiScale) / 100.0;
+        int px(double value) => (int)Math.Round(value * scale / 96.0 * zoom);
+        webTrayCapacity = Math.Clamp((int)((screen.Height / (scale / 96.0 * zoom) - 420) / 48), 1, TrayPageSize);
         panel.Size = new Size(Math.Min(px(380), screen.Width), Math.Min(px(420 + webTrayCapacity * 48), screen.Height));
         panel.Location = new Point(Math.Clamp(anchor.X - panel.Width, screen.Left, screen.Right - panel.Width), Math.Clamp(anchor.Y - panel.Height - px(8), screen.Top, screen.Bottom - panel.Height));
         PinWebViewScale(view, Native.MonitorDpi(anchor.X, anchor.Y));
+        try { view.ZoomFactor = zoom; } catch { }
         if (view.Parent != panel) { panel.Controls.Add(view); view.Dock = DockStyle.Fill; }
         panel.Controls["trayLoading"]!.Visible = !webTrayReady;
         if (!webTrayReady) panel.Controls["trayLoading"]!.BringToFront(); else view.BringToFront();

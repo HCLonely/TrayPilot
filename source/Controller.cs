@@ -13,8 +13,46 @@ internal sealed record IconRule(string Path, uint Id, Guid Guid, string WindowCl
 internal sealed record WindowPlacement(int X, int Y, int Width, int Height, int Dpi, int State);
 internal sealed class SavedState
 {
+    internal const int MinUiScale = 80, MaxUiScale = 150, MinFontSize = 11, MaxFontSize = 20;
+    internal const string SystemFont = "system";
+    // Codes from the original fixed font list are migrated to real family names on load.
+    static readonly Dictionary<string, string> LegacyFontCodes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["system"] = SystemFont, ["segoe"] = "Segoe UI", ["yahei"] = "Microsoft YaHei UI",
+        ["simsun"] = "SimSun", ["dengxian"] = "DengXian", ["consolas"] = "Consolas", ["arial"] = "Arial"
+    };
+    internal static string NormalizeFontFamily(string? family)
+    {
+        if (string.IsNullOrWhiteSpace(family)) return SystemFont;
+        family = family.Trim();
+        if (LegacyFontCodes.TryGetValue(family, out string? resolved)) return resolved;
+        // Keep the value safe to embed in a CSS font stack and in settings.json.
+        if (family.Length > 120 || family.Any(c => char.IsControl(c) || c is ';' or '{' or '}' or '<' or '>' or '\\' or '"' or '\'' or ','))
+            return SystemFont;
+        return family;
+    }
+    internal static string FontFamilyCss(string family)
+    {
+        string resolved = NormalizeFontFamily(family);
+        if (resolved == SystemFont) return "'Segoe UI','Microsoft YaHei UI',sans-serif";
+        return "'" + resolved.Replace("\\", "\\\\").Replace("'", "\\'") + "','Segoe UI','Microsoft YaHei UI',sans-serif";
+    }
+    internal static IReadOnlyList<string> InstalledFonts()
+    {
+        try
+        {
+            return System.Drawing.FontFamily.Families.Select(f => f.Name)
+                .Where(n => !string.IsNullOrWhiteSpace(n) && n.Length <= 120)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToArray();
+        }
+        catch { return Array.Empty<string>(); }
+    }
     public int Version { get; set; } = 1;
     public WindowPlacement? WindowPlacement { get; set; }
+    public int UiScale { get; set; } = 100;
+    public string FontFamily { get; set; } = "system";
+    public int FontSize { get; set; } = 14;
     public List<string> HiddenPaths { get; set; } = new();
     public List<IconRule> HiddenIcons { get; set; } = new();
     public List<TrayEntry> Recovery { get; set; } = new();
@@ -71,6 +109,9 @@ internal sealed class Controller
         state.ProgramHotkeys = state.ProgramHotkeys.ToDictionary(x => NormalizePath(x.Key), x => x.Value, StringComparer.OrdinalIgnoreCase);
         state.Language = string.IsNullOrWhiteSpace(state.Language) ? L.SystemLanguage : state.Language;
         state.Theme = state.Theme is "light" or "dark" ? state.Theme : "system";
+        state.UiScale = state.UiScale is >= SavedState.MinUiScale and <= SavedState.MaxUiScale ? state.UiScale : 100;
+        state.FontSize = state.FontSize is >= SavedState.MinFontSize and <= SavedState.MaxFontSize ? state.FontSize : 14;
+        state.FontFamily = SavedState.NormalizeFontFamily(state.FontFamily);
         state.HiddenSystemIcons &= SystemIconCatalog.All;
         state.ForcedShownSystemIcons &= SystemIconCatalog.Language & ~state.HiddenSystemIcons;
         return state;

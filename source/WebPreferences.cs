@@ -5,6 +5,8 @@ namespace TrayPilot;
 internal sealed partial class MainForm
 {
     SettingsPreferences? webSettingsBaseline, webSettingsDraft;
+    internal sealed record WebAppearance(int UiScale, string FontFamily, int FontSize);
+    WebAppearance webAppearance = new(100, "system", 14);
     long webSettingsVersion;
     bool webSettingsSaving, webStartupLoading;
     string webSettingsError = "", webStartupError = "";
@@ -20,10 +22,37 @@ internal sealed partial class MainForm
     bool WebSettingsDirty => webSettingsDraft != null && webSettingsDraft != webSettingsBaseline;
 
     void PreviewSettingsTheme(string mode) => ApplyTheme();
+    static string AppearanceScript(WebAppearance value) =>
+        "document.documentElement.style.setProperty('--tp-font-scale','" + (value.FontSize / 14.0).ToString("0.####", System.Globalization.CultureInfo.InvariantCulture) + "');" +
+        "document.documentElement.style.setProperty('--tp-font-family'," + System.Text.Json.JsonSerializer.Serialize(SavedState.FontFamilyCss(value.FontFamily)) + ");";
+    void ApplyAppearanceToCore(WebAppearance value)
+    {
+        if (webInterface?.CoreWebView2 != null && !webInterface.IsDisposed)
+        {
+            try { webInterface.ZoomFactor = value.UiScale / 100.0; } catch { }
+            webInterface.CoreWebView2.ExecuteScriptAsync(AppearanceScript(value)).ContinueWith(_ => { }, TaskScheduler.Default);
+        }
+        ApplyTrayAppearance(value);
+    }
+    // The tray popup uses the same variable-driven typography, so it follows the main
+    // appearance. Its ZoomFactor and physical size are applied in ShowWebTrayAsync.
+    void ApplyTrayAppearance(WebAppearance value)
+    {
+        if (webTrayView?.CoreWebView2 == null || webTrayView.IsDisposed) return;
+        try { webTrayView.ZoomFactor = value.UiScale / 100.0; } catch { }
+        webTrayView.CoreWebView2.ExecuteScriptAsync(AppearanceScript(value)).ContinueWith(_ => { }, TaskScheduler.Default);
+    }
+    void ApplyWebAppearance(WebAppearance value, bool publish = true)
+    {
+        webAppearance = value;
+        ApplyAppearanceToCore(value);
+        if (publish) PublishWebState(force: true);
+    }
     void SettingsApplied(SettingsPreferences before, SettingsPreferences after)
     {
         if (after.Language != L.Current) { L.Set(after.Language); ApplyLanguage(); }
         if (after.Theme != before.Theme) ApplyTheme();
+        ApplyWebAppearance(new(after.UiScale, after.FontFamily, after.FontSize), publish: false);
         UpdateStatus();
     }
     async Task SaveSettingsPreferencesAsync(SettingsPreferences draft, bool changeStartup)
@@ -44,6 +73,7 @@ internal sealed partial class MainForm
     {
         language = value.Language, theme = value.Theme, closeToTray = value.CloseToTray, showTrayIcon = value.ShowTrayIcon,
         restoreOnExit = value.RestoreOnExit, startup = value.Startup,
+        uiScale = value.UiScale, fontFamily = value.FontFamily, fontSize = value.FontSize,
         hotkeys = value.Hotkeys.Select(h => new { enabled = h.Enabled, keys = (int)h.Keys, text = new KeysConverter().ConvertToString(h.Keys) ?? h.Keys.ToString() })
     };
 
@@ -53,7 +83,8 @@ internal sealed partial class MainForm
         dirty = WebSettingsDirty, saving = webSettingsSaving, error = webSettingsError,
         startupLoading = webStartupLoading, startupError = webStartupError,
         invalid = webSettingsDraft.InvalidHotkeys,
-        languages = L.Packs().Select(p => new { code = p.Key, name = p.Value.Name })
+        languages = L.Packs().Select(p => new { code = p.Key, name = p.Value.Name }),
+        fonts = SavedState.InstalledFonts()
     };
 
     object WebAboutState() => new
@@ -121,8 +152,14 @@ internal sealed partial class MainForm
         bool? enabled = startupValue.ValueKind == JsonValueKind.Null ? null : startupValue.GetBoolean();
         if (webSettingsBaseline?.Startup == null && enabled.HasValue) throw new IOException(L.T("settingsStartupUnavailable"));
         if (webSettingsBaseline?.Startup != null && !enabled.HasValue) enabled = webSettingsBaseline.Startup;
+        int uiScale = value.GetProperty("uiScale").GetInt32();
+        int fontSize = value.GetProperty("fontSize").GetInt32();
+        string fontFamily = SavedState.NormalizeFontFamily(value.GetProperty("fontFamily").GetString());
+        if (uiScale is < SavedState.MinUiScale or > SavedState.MaxUiScale || fontSize is < SavedState.MinFontSize or > SavedState.MaxFontSize)
+            throw new InvalidDataException("Invalid appearance preference value.");
         return new(language, theme, value.GetProperty("closeToTray").GetBoolean(), value.GetProperty("showTrayIcon").GetBoolean(),
-            value.GetProperty("restoreOnExit").GetBoolean(), enabled, keys[0].Enabled, keys[0].Key, keys[1].Enabled, keys[1].Key, keys[2].Enabled, keys[2].Key);
+            value.GetProperty("restoreOnExit").GetBoolean(), enabled, keys[0].Enabled, keys[0].Key, keys[1].Enabled, keys[1].Key, keys[2].Enabled, keys[2].Key,
+            uiScale, fontFamily, fontSize);
     }
 
     void CancelWebSettingsChanges()
@@ -130,6 +167,7 @@ internal sealed partial class MainForm
         if (webSettingsSaving || webSettingsBaseline == null) return;
         webSettingsDraft = webSettingsBaseline; webSettingsVersion++; webSettingsError = "";
         PreviewSettingsTheme(webSettingsBaseline.Theme);
+        ApplyWebAppearance(new(webSettingsBaseline.UiScale, webSettingsBaseline.FontFamily, webSettingsBaseline.FontSize));
     }
 
     bool RequestWebSettingsLeave(string destination)
@@ -153,7 +191,12 @@ internal sealed partial class MainForm
             if (version < webSettingsVersion) { if (action == "settingsSave") throw new IOException(L.T("settingsUnsaved")); return null; }
             string previousTheme = webSettingsDraft.Theme;
             webSettingsVersion = version; webSettingsDraft = submitted; webSettingsError = "";
-            if (action == "settingsDraft") { if (previousTheme != submitted.Theme) PreviewSettingsTheme(submitted.Theme); return null; }
+            if (action == "settingsDraft")
+            {
+                if (previousTheme != submitted.Theme) PreviewSettingsTheme(submitted.Theme);
+                ApplyWebAppearance(new(submitted.UiScale, submitted.FontFamily, submitted.FontSize));
+                return null;
+            }
             if (WebReadOnlyPreview) throw new InvalidOperationException("Read-only preview.");
             if (webStartupLoading) throw new IOException(L.T("settingsStartupLoading"));
             if (submitted.InvalidHotkeys.Length > 0) throw new IOException(L.T("settingsHotkeyConflict"));

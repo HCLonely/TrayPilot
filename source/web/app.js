@@ -5,7 +5,7 @@ Object.assign(paths,{plus:'M12 4v16M4 12h16',edit:'M4 16l12-12 4 4-12 12H4zM14 6
 document.querySelectorAll('[data-icon]').forEach(e=>e.innerHTML=icon(e.dataset.icon));document.querySelector('#light').innerHTML=icon('sun')+'浅色';document.querySelector('#dark').innerHTML=icon('moon')+'深色';
 'use strict';
 let apps=[],current=null,mode='all',grid=false,selected=new Set(),anchor=null;
-let state={rules:0,paused:false,busy:true,theme:'light',language:'zh-CN',autoRefresh:true,page:'icons',ruleCatalog:[],ruleUndo:false};
+let state={rules:0,paused:false,busy:true,theme:'light',language:'zh-CN',autoRefresh:true,page:'icons',ruleCatalog:[],ruleUndo:false,appearance:{uiScale:100,fontScale:1,fontFamily:"'Segoe UI','Microsoft YaHei UI',sans-serif"}};
 let sortKey='name',descending=false,sequence=0,pending=0,toastTimer,detailSignature='';
 let pendingAction='',lastReceivedState='',detailIdentity='';
 let startupPresented=false;
@@ -229,8 +229,9 @@ function render(background=false){
  setProperty($('#selectAll'),'checked',result.length>0&&result.every(a=>selected.has(a.id)));setProperty($('#selectAll'),'indeterminate',result.some(a=>selected.has(a.id))&&!$('#selectAll').checked);setProperty($('#selectAll'),'disabled',!result.length);
  setHtml($('#tablefoot'),selected.size?`<span>${t('selected')} ${selected.size}</span><span><button class="rowaction" onclick="batch(true)">${t('hideSelected')}</button><button class="rowaction" onclick="batch(false)">${t('showSelected')}</button></span>`:`<span>${result.length} ${t('results')}</span><span>${t('keyboard')}</span>`);
  setProperty($('#autoRefresh'),'checked',state.autoRefresh);setText($('#refreshLabel'),t(state.autoRefresh?'refreshOn':'refreshOff'));
- patchDetails();applyTheme(state.theme);updateBusy();
+ patchDetails();applyTheme(state.theme);applyAppearance();updateBusy();
 }
+function applyAppearance(){const a=state.appearance;if(!a)return;const root=document.documentElement;root.style.setProperty('--tp-font-scale',String(a.fontScale));root.style.setProperty('--tp-font-family',a.fontFamily)}
 function clearSearch(){$('#search').value='';mode='all';render();$('#search').focus()}
 function presentStartup(){
  if(startupPresented)return;startupPresented=true;
