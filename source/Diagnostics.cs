@@ -339,6 +339,7 @@ internal static partial class Diagnostics
             "Enabled legacy registrations migrate to the login task without duplicate startup entries.");
         startup.Restore(empty);
         var controller = new Controller(Path.Combine(Path.GetTempPath(), "TrayPilot-startup-" + Guid.NewGuid().ToString("N")));
+        controller.Saved.MainHotkeyEnabled = false; // Launching the EXE again is the way back in.
         const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
         foreach (bool iconVisible in new[] { true, false })
         {
@@ -346,7 +347,7 @@ internal static partial class Diagnostics
             using var form = new MainForm(controller, initialize: false, startup: startup, startInTray: true);
             typeof(MainForm).GetMethod("InitializeTray", flags)!.Invoke(form, null);
             form.Show(); Application.DoEvents();
-            check(form.Visible != iconVisible, "Startup runs in the tray, or opens the window when its tray icon is disabled.");
+            check(!form.Visible, "Startup stays in the background even with no tray icon and no hotkey.");
             form.ActivateMainWindow(); check(form.Visible, "A background startup window can be opened normally.");
         }
     }

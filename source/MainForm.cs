@@ -12,7 +12,7 @@ internal sealed partial class MainForm : Form
     readonly bool initialized;
     bool ListVisible => Visible && WindowState != FormWindowState.Minimized;
     bool RulesActive => !controller.Saved.RulesPaused && (controller.Saved.HiddenPaths.Count != 0 || controller.Saved.HiddenIcons.Count != 0);
-    bool busy, closing;
+    bool busy, closing, activatedBeforeShown;
     internal bool WebDiagnosticsSuspendScanning;
     internal MainForm(Controller controller, bool initialize = true, Func<List<TrayEntry>>? visibilityScanner = null, StartupRegistration? startup = null, bool startInTray = false, bool restoreOnStartup = false)
     {
@@ -41,9 +41,10 @@ internal sealed partial class MainForm : Form
         Resize += (_, _) => { if (initialize) { UpdateSystemPageActivation(); UpdateTimer(); if (ListVisible) RenderList(); } };
         Shown += async (_, _) =>
         {
-            // Keep the old fallback: without a tray icon, show the window unless a
-            // registered main hotkey still provides a way to reopen it.
-            if (startInTray && (trayIcon?.Visible == true || mainHotkeyRegistered)) Hide();
+            // Startup launches always stay in the background. The tray icon (when
+            // enabled) or launching the EXE again brings the window back, so no
+            // hotkey needs to be registered for a trayless session.
+            if (startInTray && !activatedBeforeShown) Hide();
             if (restoreOnStartup)
             {
                 EnsureUiContext();

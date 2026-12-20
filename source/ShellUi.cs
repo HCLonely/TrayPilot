@@ -10,7 +10,6 @@ internal sealed partial class MainForm
     int startupQueryVersion;
     internal const int TrayPageSize = 10;
     bool exitRequested, hotkeyWarning;
-    bool mainHotkeyRegistered;
 
     void SetupShell(bool initialize) { if (initialize) InitializeTray(); }
     void InitializeTray()
@@ -49,7 +48,13 @@ internal sealed partial class MainForm
 
     void ApplyLanguage() { Text = L.T("mainWindowTitle"); PublishWebState(force: true); }
     void ShowMainMenu() { if (!closing && !IsDisposed) _ = ShowWebTrayAsync(Cursor.Position); }
-    internal void ActivateMainWindow() => OpenMainWindow();
+    internal void ActivateMainWindow()
+    {
+        // A second EXE launch can signal us before the startup Shown handler runs.
+        // Remember it so the window is not hidden again right after being opened.
+        activatedBeforeShown = true;
+        OpenMainWindow();
+    }
     void OpenMainWindow()
     {
         if (IsDisposed) return;
@@ -72,14 +77,11 @@ internal sealed partial class MainForm
         DisposeProgramHotkeys();
         showAllHotkey.Dispose(); mainHotkey.Dispose(); hideRulesHotkey.Dispose();
         hotkeyWarning = !showAllHotkey.TrySet(controller.Saved.ShowAllHotkeyEnabled, (Keys)controller.Saved.ShowAllHotkey);
-        // A trayless session still needs a way back in. Auto-register the main hotkey
-        // when the tray icon is hidden, even if the user never enabled it explicitly;
-        // otherwise the startup fallback would keep popping the window open.
-        // TrySet returns true when disabled, so only a registered hotkey counts.
-        bool needMainHotkey = controller.Saved.MainHotkeyEnabled || !controller.Saved.ShowTrayIcon;
-        bool mainHotkeySet = mainHotkey.TrySet(needMainHotkey, (Keys)controller.Saved.MainHotkey);
-        mainHotkeyRegistered = needMainHotkey && mainHotkeySet;
-        hotkeyWarning |= !mainHotkeySet;
+        // The main hotkey follows the user's preference only. A trayless startup
+        // stays in the background and is reopened by launching the EXE again,
+        // which signals the running instance through the shared activation event.
+        // TrySet returns true when disabled, so no warning is raised in that case.
+        hotkeyWarning |= !mainHotkey.TrySet(controller.Saved.MainHotkeyEnabled, (Keys)controller.Saved.MainHotkey);
         hotkeyWarning |= !hideRulesHotkey.TrySet(controller.Saved.HideRulesHotkeyEnabled, (Keys)controller.Saved.HideRulesHotkey);
         RegisterProgramHotkeys();
     }
