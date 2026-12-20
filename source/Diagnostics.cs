@@ -37,6 +37,7 @@ internal static partial class Diagnostics
                 "--application-model-test" => TestApplicationModel(args[1]),
                 "--application-model-live-test" => TestApplicationModelLive(args[1]),
                 "--startup-test" => TestStartup(args[1]),
+                "--window-placement-test" => TestWindowPlacement(args[1]),
                 "--package-test" => TestPackage(args[1]),
                 "--system-icons-probe" => ProbeSystemIcons(args[1], false),
                 "--system-icons-probe-legacy" => ProbeSystemIcons(args[1], true),
@@ -349,6 +350,25 @@ internal static partial class Diagnostics
         }
     }
 
+    static int TestWindowPlacement(string report)
+    {
+        var log = new List<string>();
+        void Check(bool condition, string text) { if (!condition) throw new Exception("FAIL: " + text); log.Add("PASS: " + text); File.WriteAllLines(report, log); }
+        string folder = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(report))!, "placement-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        var initial = new Controller(folder);
+        Check(initial.Saved.WindowPlacement == null, "Fresh settings have no saved window placement.");
+        initial.SaveWindowPlacement(new Rectangle(120, 80, 1600, 900), FormWindowState.Maximized, 144);
+        var reloaded = new Controller(folder);
+        var saved = reloaded.Saved.WindowPlacement;
+        Check(saved is { X: 120, Y: 80, Width: 1600, Height: 900, Dpi: 144, State: (int)FormWindowState.Maximized }, "Window placement round-trips through settings.json.");
+        string legacyFolder = Path.Combine(folder, "legacy");
+        Directory.CreateDirectory(legacyFolder);
+        File.WriteAllText(Path.Combine(legacyFolder, "settings.json"), "{\"Version\":1}");
+        var legacy = new Controller(legacyFolder);
+        Check(legacy.Saved.WindowPlacement == null && legacy.LoadWarning == null, "Legacy settings without the field load cleanly.");
+        return 0;
+    }
     static int Test(string report)
     {
         var log = new List<string>();

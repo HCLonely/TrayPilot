@@ -1,5 +1,6 @@
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
+using System.Reflection;
 using System.Text.Json;
 
 namespace TrayPilot;
@@ -24,6 +25,20 @@ internal sealed partial class MainForm
         return webTrayPreparation ??= PrepareWebTrayCoreAsync();
     }
 
+    static void PinWebViewScale(WebView2 view, int dpi)
+    {
+        try
+        {
+            if (view.CoreWebView2 == null) return;
+            var field = typeof(WebView2).GetField("_coreWebView2Controller", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (field?.GetValue(view) is not CoreWebView2Controller controller) return;
+            double monitorScale = Math.Max(1.0, dpi / 96.0);
+            controller.ShouldDetectMonitorScaleChanges = false;
+            controller.RasterizationScale = monitorScale;
+        }
+        catch (Exception ex) when (ex is NotImplementedException or TargetInvocationException or InvalidCastException) { }
+    }
+
     async Task PrepareWebTrayCoreAsync()
     {
         if (closing || IsDisposed || webInterface?.CoreWebView2 == null) return;
@@ -44,6 +59,7 @@ internal sealed partial class MainForm
             await view.EnsureCoreWebView2Async(webInterface.CoreWebView2.Environment);
             if (closing || view.IsDisposed || !ReferenceEquals(view, webTrayView)) return;
             var core = view.CoreWebView2;
+            PinWebViewScale(view, Math.Max(96, panel.DeviceDpi));
             core.Settings.AreHostObjectsAllowed = false; core.Settings.AreDefaultContextMenusEnabled = false; core.Settings.AreDefaultScriptDialogsEnabled = false;
             core.Settings.IsStatusBarEnabled = false; core.Settings.AreDevToolsEnabled = WebReadOnlyPreview;
             string bootstrap = "data:text/html;charset=utf-8;base64," + Convert.ToBase64String(WebDocumentBytes("tray.html"));
@@ -85,6 +101,7 @@ internal sealed partial class MainForm
         webTrayCapacity = Math.Clamp((int)((screen.Height / (scale / 96d) - 420) / 48), 1, TrayPageSize);
         panel.Size = new Size(Math.Min(px(380), screen.Width), Math.Min(px(420 + webTrayCapacity * 48), screen.Height));
         panel.Location = new Point(Math.Clamp(anchor.X - panel.Width, screen.Left, screen.Right - panel.Width), Math.Clamp(anchor.Y - panel.Height - px(8), screen.Top, screen.Bottom - panel.Height));
+        PinWebViewScale(view, Native.MonitorDpi(anchor.X, anchor.Y));
         if (view.Parent != panel) { panel.Controls.Add(view); view.Dock = DockStyle.Fill; }
         panel.Controls["trayLoading"]!.Visible = !webTrayReady;
         if (!webTrayReady) panel.Controls["trayLoading"]!.BringToFront(); else view.BringToFront();

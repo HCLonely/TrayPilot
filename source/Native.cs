@@ -21,6 +21,15 @@ internal static partial class Native
     }
     [StructLayout(LayoutKind.Sequential)] internal struct Identifier { public uint Size; public nint Window; public uint Id; public Guid Guid; }
     [StructLayout(LayoutKind.Sequential)] internal struct Rect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] internal struct NativePoint { public int X, Y; }
+    [DllImport("user32.dll")] internal static extern nint MonitorFromPoint(NativePoint point, uint flags);
+    [DllImport("shcore.dll")] internal static extern int GetDpiForMonitor(nint monitor, int dpiType, out uint dpiX, out uint dpiY);
+    internal static int MonitorDpi(int x, int y)
+    {
+        nint monitor = MonitorFromPoint(new NativePoint { X = x, Y = y }, 2); // MONITOR_DEFAULTTONEAREST
+        if (monitor == 0) return 96;
+        return GetDpiForMonitor(monitor, 0, out uint dpiX, out _) == 0 && dpiX > 0 ? (int)dpiX : 96; // MDT_EFFECTIVE_DPI
+    }
     internal delegate bool EnumProc(nint window, nint param);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] internal static extern bool Shell_NotifyIconW(uint message, ref IconData data);
     [DllImport("shell32.dll")] internal static extern int Shell_NotifyIconGetRect(ref Identifier id, out Rect rect);

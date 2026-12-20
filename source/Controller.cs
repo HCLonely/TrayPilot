@@ -10,9 +10,11 @@ internal sealed record IconRule(string Path, uint Id, Guid Guid, string WindowCl
             WindowClass == Native.WindowClass((nint)entry.Window));
     internal string Label => Guid != System.Guid.Empty ? Guid.ToString() : $"UID {Id} · {WindowClass}";
 }
+internal sealed record WindowPlacement(int X, int Y, int Width, int Height, int Dpi, int State);
 internal sealed class SavedState
 {
     public int Version { get; set; } = 1;
+    public WindowPlacement? WindowPlacement { get; set; }
     public List<string> HiddenPaths { get; set; } = new();
     public List<IconRule> HiddenIcons { get; set; } = new();
     public List<TrayEntry> Recovery { get; set; } = new();
@@ -88,6 +90,12 @@ internal sealed class Controller
             LoadWarning = L.F("settingsBackupRestoredMessage", preserved);
             return backup;
         }
+    }
+    internal void SaveWindowPlacement(Rectangle bounds, FormWindowState state, int dpi)
+    {
+        var previous = Saved.WindowPlacement;
+        Saved.WindowPlacement = new WindowPlacement(bounds.X, bounds.Y, bounds.Width, bounds.Height, dpi, (int)state);
+        try { Save(); } catch { Saved.WindowPlacement = previous; throw; }
     }
     internal static string NormalizePath(string path)
     {

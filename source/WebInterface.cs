@@ -84,6 +84,7 @@ internal sealed partial class MainForm
             WebStartupTimings["controllerMs"] = webStartupWatch.Elapsed.TotalMilliseconds;
             if (IsDisposed || view.IsDisposed) return;
             var core = view.CoreWebView2;
+            PinWebViewScale(view, Math.Max(96, DeviceDpi));
             core.Settings.AreHostObjectsAllowed = false;
             core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.AreDefaultScriptDialogsEnabled = false;
