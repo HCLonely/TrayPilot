@@ -72,10 +72,13 @@ internal sealed partial class MainForm
         DisposeProgramHotkeys();
         showAllHotkey.Dispose(); mainHotkey.Dispose(); hideRulesHotkey.Dispose();
         hotkeyWarning = !showAllHotkey.TrySet(controller.Saved.ShowAllHotkeyEnabled, (Keys)controller.Saved.ShowAllHotkey);
-        // TrySet returns true when disabled, so only count an enabled and registered
-        // main hotkey as a way back into a windowless, trayless background session.
-        bool mainHotkeySet = mainHotkey.TrySet(controller.Saved.MainHotkeyEnabled, (Keys)controller.Saved.MainHotkey);
-        mainHotkeyRegistered = controller.Saved.MainHotkeyEnabled && mainHotkeySet;
+        // A trayless session still needs a way back in. Auto-register the main hotkey
+        // when the tray icon is hidden, even if the user never enabled it explicitly;
+        // otherwise the startup fallback would keep popping the window open.
+        // TrySet returns true when disabled, so only a registered hotkey counts.
+        bool needMainHotkey = controller.Saved.MainHotkeyEnabled || !controller.Saved.ShowTrayIcon;
+        bool mainHotkeySet = mainHotkey.TrySet(needMainHotkey, (Keys)controller.Saved.MainHotkey);
+        mainHotkeyRegistered = needMainHotkey && mainHotkeySet;
         hotkeyWarning |= !mainHotkeySet;
         hotkeyWarning |= !hideRulesHotkey.TrySet(controller.Saved.HideRulesHotkeyEnabled, (Keys)controller.Saved.HideRulesHotkey);
         RegisterProgramHotkeys();
