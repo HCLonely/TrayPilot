@@ -37,6 +37,8 @@ internal static partial class Diagnostics
                 "--application-model-test" => TestApplicationModel(args[1]),
                 "--application-model-live-test" => TestApplicationModelLive(args[1]),
                 "--startup-test" => TestStartup(args[1]),
+                "--window-placement-test" => TestWindowPlacement(args[1]),
+                "--appearance-test" => TestAppearance(args[1]),
                 "--package-test" => TestPackage(args[1]),
                 "--system-icons-probe" => ProbeSystemIcons(args[1], false),
                 "--system-icons-probe-legacy" => ProbeSystemIcons(args[1], true),
@@ -337,6 +339,7 @@ internal static partial class Diagnostics
             "Enabled legacy registrations migrate to the login task without duplicate startup entries.");
         startup.Restore(empty);
         var controller = new Controller(Path.Combine(Path.GetTempPath(), "TrayPilot-startup-" + Guid.NewGuid().ToString("N")));
+        controller.Saved.MainHotkeyEnabled = false; // Launching the EXE again is the way back in.
         const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
         foreach (bool iconVisible in new[] { true, false })
         {
@@ -344,11 +347,55 @@ internal static partial class Diagnostics
             using var form = new MainForm(controller, initialize: false, startup: startup, startInTray: true);
             typeof(MainForm).GetMethod("InitializeTray", flags)!.Invoke(form, null);
             form.Show(); Application.DoEvents();
-            check(form.Visible != iconVisible, "Startup runs in the tray, or opens the window when its tray icon is disabled.");
+            check(!form.Visible, "Startup stays in the background even with no tray icon and no hotkey.");
             form.ActivateMainWindow(); check(form.Visible, "A background startup window can be opened normally.");
         }
     }
 
+    static int TestWindowPlacement(string report)
+    {
+        var log = new List<string>();
+        void Check(bool condition, string text) { if (!condition) throw new Exception("FAIL: " + text); log.Add("PASS: " + text); File.WriteAllLines(report, log); }
+        string folder = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(report))!, "placement-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        var initial = new Controller(folder);
+        Check(initial.Saved.WindowPlacement == null, "Fresh settings have no saved window placement.");
+        initial.SaveWindowPlacement(new Rectangle(120, 80, 1600, 900), FormWindowState.Maximized, 144);
+        var reloaded = new Controller(folder);
+        var saved = reloaded.Saved.WindowPlacement;
+        Check(saved is { X: 120, Y: 80, Width: 1600, Height: 900, Dpi: 144, State: (int)FormWindowState.Maximized }, "Window placement round-trips through settings.json.");
+        string legacyFolder = Path.Combine(folder, "legacy");
+        Directory.CreateDirectory(legacyFolder);
+        File.WriteAllText(Path.Combine(legacyFolder, "settings.json"), "{\"Version\":1}");
+        var legacy = new Controller(legacyFolder);
+        Check(legacy.Saved.WindowPlacement == null && legacy.LoadWarning == null, "Legacy settings without the field load cleanly.");
+        return 0;
+    }
+    static int TestAppearance(string report)
+    {
+        var log = new List<string>();
+        void Check(bool condition, string text) { if (!condition) throw new Exception("FAIL: " + text); log.Add("PASS: " + text); File.WriteAllLines(report, log); }
+        string folder = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(report))!, "appearance-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        var initial = new Controller(folder);
+        Check(initial.Saved.UiScale == 100 && initial.Saved.FontFamily == "system" && initial.Saved.FontSize == 14, "Fresh settings use default appearance.");
+        var draft = SettingsPreferences.Read(initial.Saved, null) with { UiScale = 125, FontFamily = "Microsoft YaHei UI", FontSize = 18 };
+        SettingsTransaction.Save(initial, draft, false, new StartupRegistration(), () => true);
+        var reloaded = new Controller(folder);
+        Check(reloaded.Saved.UiScale == 125 && reloaded.Saved.FontFamily == "Microsoft YaHei UI" && reloaded.Saved.FontSize == 18, "Appearance round-trips through settings.json.");
+        var invalid = SettingsPreferences.Read(initial.Saved, null) with { UiScale = 999, FontFamily = "bad';font:20px", FontSize = 2 };
+        invalid.Write(initial.Saved);
+        Check(initial.Saved.UiScale == 100 && initial.Saved.FontFamily == "system" && initial.Saved.FontSize == 14, "Out-of-range appearance values fall back to defaults.");
+        string legacyFolder = Path.Combine(folder, "legacy");
+        Directory.CreateDirectory(legacyFolder);
+        File.WriteAllText(Path.Combine(legacyFolder, "settings.json"), "{\"Version\":1}");
+        var legacy = new Controller(legacyFolder);
+        Check(legacy.Saved.UiScale == 100 && legacy.Saved.FontFamily == "system" && legacy.Saved.FontSize == 14 && legacy.LoadWarning == null, "Legacy settings without appearance fields load cleanly.");
+        Check(SavedState.FontFamilyCss("Microsoft YaHei UI").Contains("Microsoft YaHei") && SavedState.FontFamilyCss("bad';font:20px").Contains("Segoe UI"), "Custom font names become CSS stacks; unsafe names fall back safely.");
+        Check(SavedState.NormalizeFontFamily("yahei") == "Microsoft YaHei UI", "Legacy font codes migrate to real family names.");
+        Check(SavedState.InstalledFonts().Count > 0, "Installed fonts are enumerated for the font picker.");
+        return 0;
+    }
     static int Test(string report)
     {
         var log = new List<string>();

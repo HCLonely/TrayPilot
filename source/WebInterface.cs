@@ -84,6 +84,7 @@ internal sealed partial class MainForm
             WebStartupTimings["controllerMs"] = webStartupWatch.Elapsed.TotalMilliseconds;
             if (IsDisposed || view.IsDisposed) return;
             var core = view.CoreWebView2;
+            PinWebViewScale(view, Math.Max(96, DeviceDpi));
             core.Settings.AreHostObjectsAllowed = false;
             core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.AreDefaultScriptDialogsEnabled = false;
@@ -134,9 +135,18 @@ internal sealed partial class MainForm
         }
         var cssHashes = new List<string>(); var jsHashes = new List<string>();
         string Hash(string content) => "'sha256-" + Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(content))) + "'";
+        // Typography is user-configurable. Rewrite fixed px font sizes into a variable-driven
+        // calc() so a single --tp-font-scale adjusts every text size proportionally. The tray
+        // document never sets these variables, so it keeps its compiled-in defaults.
+        static string TransformTypography(string css)
+        {
+            css = Regex.Replace(css, @"font-size:(\d+(?:\.\d+)?)px", m => $"font-size:calc({m.Groups[1].Value}px * var(--tp-font-scale,1))");
+            css = Regex.Replace(css, @"\bfont:(\d+(?:\.\d+)?)px/([^;}]+)", m => $"font:calc({m.Groups[1].Value}px * var(--tp-font-scale,1))/{m.Groups[2].Value}");
+            return css + "\nbody{font-family:var(--tp-font-family,'Segoe UI','Microsoft YaHei UI',sans-serif)!important}";
+        }
         string html = Regex.Replace(Read(file), "<link rel=\"stylesheet\" href=\"([a-z]+\\.css)\">", match =>
         {
-            string css = Read(match.Groups[1].Value); cssHashes.Add(Hash(css)); return "<style>" + css + "</style>";
+            string css = TransformTypography(Read(match.Groups[1].Value)); cssHashes.Add(Hash(css)); return "<style>" + css + "</style>";
         });
         html = Regex.Replace(html, "<script src=\"([a-z]+\\.js)\"></script>", match =>
         {
@@ -196,6 +206,7 @@ internal sealed partial class MainForm
             programHotkeys = controller.Saved.ProgramHotkeys,
             ruleCatalog = ruleRecords, ruleUndo = CanUndoWebRules(), system = WebSystemState(), settings = WebSettingsState(), about = WebAboutState(),
             operation = WebVisibilityState(), welcome = initialized && !controller.Saved.WelcomeDismissed && controller.Saved.HiddenPaths.Count == 0 && controller.Saved.HiddenIcons.Count == 0 && controller.Saved.Recovery.Count == 0,
+            appearance = new { uiScale = webAppearance.UiScale, fontScale = webAppearance.FontSize / 14.0, fontFamily = SavedState.FontFamilyCss(webAppearance.FontFamily) },
             entries = webEntries.Select(e =>
             {
                 var image = WebImage(e);
@@ -230,7 +241,10 @@ internal sealed partial class MainForm
             if (action == "ready")
             {
                 WebStartupTimings["documentMs"] = webStartupWatch.Elapsed.TotalMilliseconds;
-                webReady = true; PublishWebState(force: true);
+                webReady = true;
+                webAppearance = new(controller.Saved.UiScale, controller.Saved.FontFamily, controller.Saved.FontSize);
+                ApplyAppearanceToCore(webAppearance);
+                PublishWebState(force: true);
                 WebStartupTimings["firstStateMs"] = webStartupWatch.Elapsed.TotalMilliseconds; return;
             }
             if (action == "presented" && webReady)

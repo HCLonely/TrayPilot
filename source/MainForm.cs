@@ -13,7 +13,7 @@ internal sealed partial class MainForm : Form
     readonly bool initialized;
     bool ListVisible => Visible && WindowState != FormWindowState.Minimized;
     bool RulesActive => !controller.Saved.RulesPaused && (controller.Saved.HiddenPaths.Count != 0 || controller.Saved.HiddenIcons.Count != 0);
-    bool busy, closing;
+    bool busy, closing, activatedBeforeShown;
     internal bool WebDiagnosticsSuspendScanning;
     internal MainForm(Controller controller, bool initialize = true, Func<List<TrayEntry>>? visibilityScanner = null, StartupRegistration? startup = null, bool startInTray = false, bool restoreOnStartup = false)
     {
@@ -27,6 +27,7 @@ internal sealed partial class MainForm : Form
         L.Set(controller.Saved.Language); UiTheme.Set(controller.Saved.Theme);
         Text = L.T("mainWindowTitle"); AutoScaleMode = AutoScaleMode.Dpi; Width = 1380; Height = 920; MinimumSize = new(1020, 740);
         StartPosition = FormStartPosition.CenterScreen; Font = new("Microsoft YaHei UI", 9.5f);
+        if (initialize) RestoreWindowPlacement();
         BackColor = UiTheme.Canvas; ForeColor = UiTheme.Ink;
         SetupShell(initialize); ApplyTheme();
         if (initialize)
@@ -35,12 +36,16 @@ internal sealed partial class MainForm : Form
             _ = EnableWebInterfaceAsync();
         }
         Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnSystemThemeChanged;
+        DpiChanged += (_, e) => { if (webInterface != null) PinWebViewScale(webInterface, e.DeviceDpiNew); };
         timer.Tick += async (_, _) => await RefreshSnapshotAsync(false);
         VisibleChanged += (_, _) => { if (initialize) { UpdateSystemPageActivation(); UpdateTimer(); if (ListVisible) { RenderList(); _ = RefreshAsync(); } } };
         Resize += (_, _) => { if (initialize) { UpdateSystemPageActivation(); UpdateTimer(); if (ListVisible) RenderList(); } };
         Shown += async (_, _) =>
         {
-            if (startInTray && trayIcon?.Visible == true) Hide();
+            // Startup launches always stay in the background. The tray icon (when
+            // enabled) or launching the EXE again brings the window back, so no
+            // hotkey needs to be registered for a trayless session.
+            if (startInTray && !activatedBeforeShown) Hide();
             if (restoreOnStartup)
             {
                 EnsureUiContext();
@@ -61,6 +66,7 @@ internal sealed partial class MainForm : Form
         };
         FormClosing += (_, e) =>
         {
+            if (initialize) SaveWindowPlacement();
             if (closing) return;
             // WM_QUERYENDSESSION asks for consent, not for an immediate exit.
             // Leave the window and ongoing work intact in case shutdown is canceled.
@@ -80,6 +86,45 @@ internal sealed partial class MainForm : Form
         };
         FormClosed += (_, _) => timer.Stop();
         if (initialize) SetupSystemIconWatch();
+    }
+    static bool PlacementMostlyVisible(Rectangle bounds)
+    {
+        if (bounds.Width <= 0 || bounds.Height <= 0) return false;
+        Rectangle visible = Rectangle.Intersect(bounds, SystemInformation.VirtualScreen);
+        return (long)visible.Width * visible.Height >= (long)bounds.Width * bounds.Height / 2;
+    }
+    void RestoreWindowPlacement()
+    {
+        WindowPlacement? saved = controller.Saved.WindowPlacement;
+        if (saved == null || saved.Width <= 0 || saved.Height <= 0) return;
+        Rectangle bounds = new(saved.X, saved.Y, saved.Width, saved.Height);
+        int dpi = DeviceDpi;
+        if (saved.Dpi > 0 && dpi > 0 && dpi != saved.Dpi)
+        {
+            double scale = (double)dpi / saved.Dpi;
+            bounds = new Rectangle((int)Math.Round(bounds.X * scale), (int)Math.Round(bounds.Y * scale),
+                (int)Math.Round(bounds.Width * scale), (int)Math.Round(bounds.Height * scale));
+        }
+        if (!PlacementMostlyVisible(bounds)) return;
+        Rectangle area = Screen.FromRectangle(bounds).WorkingArea;
+        bounds = new Rectangle(
+            Math.Clamp(bounds.X, area.Left, Math.Max(area.Left, area.Right - bounds.Width)),
+            Math.Clamp(bounds.Y, area.Top, Math.Max(area.Top, area.Bottom - bounds.Height)),
+            Math.Min(bounds.Width, area.Width), Math.Min(bounds.Height, area.Height));
+        StartPosition = FormStartPosition.Manual;
+        Bounds = bounds;
+        if (saved.State == (int)FormWindowState.Maximized) WindowState = FormWindowState.Maximized;
+    }
+    void SaveWindowPlacement()
+    {
+        if (IsDisposed) return;
+        try
+        {
+            Rectangle bounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+            FormWindowState state = WindowState == FormWindowState.Minimized ? FormWindowState.Normal : WindowState;
+            controller.SaveWindowPlacement(bounds, state, DeviceDpi);
+        }
+        catch { /* Saving the window position must never block shutdown. */ }
     }
     void UpdateTimer()
     {
