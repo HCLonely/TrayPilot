@@ -1,15 +1,15 @@
 namespace TrayPilot;
 internal sealed partial class MainForm
 {
-    SystemIconsSnapshot ReadSystemIconsSnapshot()
+    SystemIconsSnapshot ReadSystemIconsSnapshot(bool includeDetails = true)
     {
         var session = systemIconSession;
         bool connected = session is { IsDisposed: false } && session.Ticks > 0 && session.Error == 0 && session.Pid == SystemIconSession.ExplorerPid();
         return new(connected, systemIconsConnecting, systemIconsRequested, connected ? session!.Found : 0,
             connected ? session!.Hidden : 0, connected && session!.SharedMicrophoneLocation, controller.Saved.UseLegacySystemIconDiscovery,
             connected || session == null || session.IsDisposed ? "" : L.F("systemNativeFailed", $"0x{session.Error:X8}"),
-            connected ? session!.DebugInfo() : "", connected ? session!.ReadAppearances() : new (string, string)[12])
-        { ForcedShown = systemIconsForcedShown, Images = connected ? session!.ReadImages() : new ExplorerIconImage?[12] };
+            connected && includeDetails ? session!.DebugInfo() : "", connected && includeDetails ? session!.ReadAppearances() : [])
+        { ForcedShown = systemIconsForcedShown, Images = connected && includeDetails ? session!.ReadImages() : [] };
     }
 
     void UpdateSystemPageActivation()

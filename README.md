@@ -43,6 +43,8 @@ The selected icon’s Details area offers **Program properties** and **End task*
 
 Once you add a hide rule, TrayPilot automatically hides matching icons while it is running. Rules are saved for future launches.
 
+If an update changes a single icon’s identity, TrayPilot can flag the rule as **Check icon**. The original icon must be missing and a new identity at the same executable path must persist for at least 30 seconds across four or more consecutive full scans. Open **Hide rules**, choose **Review rules**, then **Rebind** and confirm the replacement. The warning clears if the original icon returns. If the executable path also changed, create a rule for the new path.
+
 - **Show an icon temporarily**: restore it manually to keep it visible for this session. Choose **Hide matching icons** to apply the rules again.
 - **Restore all**: restore only application tray icons hidden by TrayPilot while keeping application hide rules. System-icon visibility and hiding choices are preserved.
 - **Remove a rule permanently**: delete its entry in **Hide rules**.
@@ -88,6 +90,8 @@ Force show also protects the content path and language-stack containers. Data in
 The page prefers images rendered from Explorer's internal controls, preserving their current appearance and colors without screen capture. Hidden or absent controls and image retrieval failures automatically fall back to the existing font rendering or built-in icons. Successful retries restore the Explorer image.
 
 Keep **Updated compatibility method (recommended)** selected for normal use. The first connection, or a connection after a Windows update, may need internet access and a short wait. If it fails, try again later or try the other detection method.
+
+An exclamation mark beside **System icons** flags a persistent problem applying a preference or detecting a previously hidden volume, network or clock control after a Windows update. Choose **Rebind** to reconnect to the main taskbar and reapply saved preferences. The warning clears after verification. TrayPilot waits for optional controls such as microphone, location and language indicators to appear.
 
 System-icon choices are separate from application hide rules. The main window's **Restore all** restores only application tray icons. **Restore all** in the **System icons** window restores only system controls and clears their saved hiding choices, without affecting application icons or rules. **Show all icons** still clears saved system-icon hiding choices; set them again if you want them hidden later. Both operations retain force-show preferences. **Undo last change** in the system page restores both hide and force-show selections from the previous operation.
 

@@ -73,7 +73,9 @@ function send(action,data={}){
  if(!window.chrome?.webview){toast('WebView2 connection unavailable',true);return Promise.reject(Error('Native connection unavailable'))}
  const requestId=String(++sequence);
  return new Promise((resolve,reject)=>{
-  const timer=setTimeout(()=>{requests.delete(requestId);reject(Error('Response timeout'))},30000);
+  // Windows 更新后，重新连接可能需要依次准备任务栏和系统托盘的兼容资源。
+  const timeout=action==='systemReconnect'||action==='systemScheme'?210000:30000;
+  const timer=setTimeout(()=>{requests.delete(requestId);reject(Error('Response timeout'))},timeout);
   requests.set(requestId,{resolve,reject,timer});window.chrome.webview.postMessage({action,requestId,...data});
  });
 }

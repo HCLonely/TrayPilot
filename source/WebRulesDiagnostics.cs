@@ -117,6 +117,67 @@ internal static partial class Diagnostics
         return checks.ToArray();
     }
 
+    static void CheckMismatchDetection(List<TrayEntry> own, Action<bool, string> check)
+    {
+        var old = IconRule.From(own[0] with { Guid = Guid.NewGuid() });
+        var saved = new SavedState { HiddenIcons = [old] };
+        var detector = new RuleMismatchDetector();
+        long now = 0;
+        void Scan(List<TrayEntry> entries, int elapsed = 10_000)
+        {
+            now += elapsed;
+            detector.Observe(saved, entries, now);
+        }
+        bool Warns() => own.Any(e => detector.IsCandidate(old, e));
+        for (int i = 0; i < 4; i++)
+            Scan(own.Select(e => e with { Path = Path.Combine(@"C:\AnotherFolder", Path.GetFileName(e.Path)) }).ToList());
+        Scan(own);
+        check(!Warns(), "An identical executable name at a different path provides no evidence.");
+        Scan([]);
+        for (int i = 0; i < 15; i++)
+            Scan(own, 1_000);
+        check(!Warns(), "Rapid refreshes cannot bypass the startup grace period.");
+        Scan([]);
+        Scan(own);
+        Scan(own, 15_000);
+        Scan(own, 15_000);
+        check(!Warns(), "Three scans are insufficient even after 30 seconds.");
+        Scan(own);
+        check(own.All(e => detector.IsCandidate(old, e)), "Stable UID and GUID candidates are detected independently.");
+        Scan(own, 25_000);
+        check(!Warns(), "A long scan interruption clears the warning.");
+        Scan(own);
+        Scan(own);
+        Scan(own.Select(e => e with { Started = e.Started + 1 }).ToList());
+        Scan(own);
+        check(!Warns(), "Process restarts reset candidate history.");
+        Scan(own);
+        Scan(own);
+        detector.ResetEvidence();
+        Scan(own);
+        check(!Warns(), "Failed scans cannot contribute to a warning.");
+        saved.RulesPaused = true;
+        for (int i = 0; i < 5; i++)
+            Scan(own);
+        check(!Warns(), "Paused rules generate no warning.");
+        saved.RulesPaused = false;
+        saved.HiddenIcons.Add(IconRule.From(own[1]));
+        for (int i = 0; i < 4; i++)
+            Scan(own);
+        check(detector.IsCandidate(old, own[0]) && !detector.IsCandidate(old, own[1]), "Another rule's target is excluded.");
+        Scan([.. own, own[0] with { Guid = old.Guid }]);
+        check(!Warns(), "An exact match clears the warning immediately.");
+        for (int i = 0; i < 5; i++)
+            Scan(own);
+        check(!Warns(), "Previously coexisting icons do not trigger a warning when the original disappears.");
+        var persisted = old with { OtherIdentities = [IconRule.From(own[0]).Label] };
+        saved.HiddenIcons = [persisted];
+        for (int i = 0; i < 4; i++)
+            Scan(own);
+        check(!detector.IsCandidate(persisted, own[0]) && detector.IsCandidate(persisted, own[1]),
+            "Saved sibling identities suppress only the corresponding candidate after restart.");
+    }
+
     static async Task CheckWebRulesLive(CoreWebView2 core, MainForm form, Controller controller, List<TrayEntry> own,
         Func<string, object, Task> request, Action<bool, string> check)
     {
@@ -126,7 +187,66 @@ internal static partial class Diagnostics
             try { await request(action, data); } catch (IOException) { rejected = true; }
             check(rejected, label);
         }
+        form.WebDiagnosticsSuspendScanning = true;
+        DashboardCall(form, "UpdateTimer");
+        CheckMismatchDetection(own, check);
         await request("navigate", new { page = "rules" });
+        var detector = DashboardField<RuleMismatchDetector>(form, "ruleMismatches");
+        void SimulateMissingTarget(IconRule rule, List<TrayEntry> snapshot)
+        {
+            controller.Saved.HiddenIcons = [rule];
+            controller.Save();
+            typeof(MainForm).GetField("entries", DashboardFlags)!.SetValue(form, snapshot);
+            var now = Environment.TickCount64;
+            for (int i = 3; i >= 0; i--)
+                detector.Observe(controller.Saved, snapshot, now - i * 10_000);
+            DashboardCall(form, "UpdateDashboard");
+        }
+        SimulateMissingTarget(IconRule.From(own[0]), [own[1]]);
+        var recoveredKey = RuleEditing.Catalog(controller).Single().Key;
+        var recoveredDraft = new { originalId = recoveredKey, targetId = own[1].Key, scope = "single", rebind = true };
+        await request("ruleValidate", recoveredDraft);
+        await Reject("ruleSave", recoveredDraft, "A fresh scan cancels rebinding when the original target returns before save.");
+        check(RuleEditing.Catalog(controller).Single().Key == recoveredKey && own.All(e => Native.State(e) == 0),
+            "A cancelled rebind preserves the rule and icon visibility.");
+
+        SimulateMissingTarget(IconRule.From(own[0] with { Guid = Guid.NewGuid() }), own);
+        await RunWebRulesScript(core, "$('#toast').classList.remove('show');$('#ruleReview').click()");
+        async Task CaptureRuleView(string file)
+        {
+            await Task.Delay(150);
+            using var stream = File.Create(Path.Combine(controller.SettingsFolder, file));
+            await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
+        }
+        await CaptureRuleView("mismatch.png");
+        await RunWebRulesScript(core, "$('#ruleEntries .rowaction').click()");
+        await CaptureRuleView("rebind.png");
+        check(await core.ExecuteScriptAsync("""
+            !$('#ruleReview').hidden && !!$('.nav .number.mismatch') && !!$('.rule-state.mismatch') &&
+            $('#ruleEditor').open && $('#ruleEditor .scopefield').hidden && $('#ruleTarget').options.length===3 &&
+            !$('#ruleTarget').value && $('#ruleSave').disabled && ruleDraft().rebind
+            """) == "true", "Rebind lists candidates with no default selection and locks single-icon scope.");
+        var oldKey = RuleEditing.Catalog(controller).Single().Key;
+        await Reject("ruleSave", new { originalId = oldKey, targetId = own[0].Key, scope = "program", rebind = true },
+            "Rebinding cannot broaden the rule to the entire program.");
+        await RunWebRulesScript(core, """
+            $('#ruleTarget').selectedIndex=1;
+            $('#ruleTarget').dispatchEvent(new Event('change'));
+            for(let i=0;i<60&&!ruleEditorValid;i++)await new Promise(r=>setTimeout(r,50));
+            if(!ruleEditorValid)throw Error($('#ruleError').textContent||'Rebind validation timed out');
+            await saveWebRule({preventDefault(){}});
+            """);
+        var rebound = new Controller(controller.SettingsFolder).Saved.HiddenIcons.Single();
+        check(rebound.Matches(own[0]) && rebound.OtherIdentities?.Contains(IconRule.From(own[1]).Label) == true &&
+            Native.State(own[0]) == 1 && Native.State(own[1]) == 0 &&
+            await core.ExecuteScriptAsync("!$('#ruleEditor').open && $('#ruleReview').hidden && !$('.nav .number.mismatch')") == "true",
+            "Rebind persists the chosen target and known sibling, hides only that target and clears the warning.");
+        await request("ruleUndo", new { });
+        check(RuleEditing.Catalog(controller).Single().Key == oldKey, "Undo restores the original binding.");
+        await Reject("ruleSave", new { originalId = oldKey, targetId = own[0].Key, scope = "single", rebind = true },
+            "An expired rebind request cannot overwrite a rule.");
+        await request("ruleDelete", new { ids = new[] { oldKey }, restore = false });
+        await request("restore", new { });
         await request("ruleSave", new { originalId = (string?)null, targetId = own[0].Key, scope = "single" });
         var single = RuleEditing.Catalog(controller).Single();
         check(!single.Program && Native.State(own[0]) == 1 && Native.State(own[1]) == 0, "Creating a single-icon rule hides only the requested controlled icon.");

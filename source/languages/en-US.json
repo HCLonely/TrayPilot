@@ -249,6 +249,7 @@
     "ruleDeleteMessage": "Delete {0} rules. Hidden icons keep their current state by default.\nSelect the option below to also restore matching icons.",
     "ruleDeleteSuccess": "Rules deleted; other rules retained.",
     "ruleTargetRequired": "Start the target application and select an actual tray icon.",
+    "ruleRebindExpired": "The available icons have changed. Close this dialog and check the rule again.",
     "ruleTargetLocked": "Editing keeps the original program. Create a new rule to change it.",
     "ruleOverlapError": "This target already has a matching rule or overlaps a program rule. Edit the existing rule.",
     "ruleOperationBusy": "Another operation is running. Please try again shortly.",

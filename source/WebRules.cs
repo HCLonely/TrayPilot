@@ -18,8 +18,17 @@ internal sealed partial class MainForm
     void RememberWebRules(RuleSnapshot snapshot)
     { webRuleUndo = snapshot; webRuleUndoCatalog = WebRuleSignature(); }
 
+    string[] RebindTargets(RuleReference rule)
+    {
+        if (rule.Icon == null || controller.Saved.RulesPaused)
+            return [];
+        return entries.Where(e => ruleMismatches.IsCandidate(rule.Icon, e) && !controller.HasRule(e))
+            .Select(e => e.Key).ToArray();
+    }
+
     List<object> WebRuleRecords(List<TrayEntry> snapshot)
     {
+        ruleMismatches.Reconcile(controller.Saved);
         var result = new List<object>();
         foreach (var rule in RuleEditing.Catalog(controller))
         {
@@ -29,11 +38,19 @@ internal sealed partial class MainForm
             // Separate cache identities for offline rules avoid sharing an empty
             // window key across unrelated executables.
             var image = WebRuleImage(rule, entry);
-            string visibility = live.Count == 0 ? "waiting" : controller.Saved.RulesPaused ? "paused"
-                : live.Any(controller.IsTemporarilyShown) ? "temporary" : live.All(e => e.State == 1) ? "hidden" : "pending";
+            string[] rebindTargets = live.Count == 0 ? RebindTargets(rule) : [];
+            string visibility = live.Count switch
+            {
+                0 when rebindTargets.Length > 0 => "mismatch",
+                0 when !rule.Program && snapshot.Any(e => Controller.SamePath(e.Path, rule.Path)) => "waitingIcon",
+                0 => "waiting",
+                _ when controller.Saved.RulesPaused => "paused",
+                _ when live.Any(controller.IsTemporarilyShown) => "temporary",
+                _ => live.All(e => e.State == 1) ? "hidden" : "pending"
+            };
             result.Add(new { id = rule.Key, name = entry.Name, proc = Path.GetFileName(rule.Path), path = rule.Path,
                 scope = rule.Program ? "program" : "single", identity = rule.Icon?.Label ?? "", state = visibility,
-                liveCount = live.Count, hiddenCount = live.Count(e => e.State == 1), tooltip = entry.Tooltip,
+                liveCount = live.Count, hiddenCount = live.Count(e => e.State == 1), tooltip = entry.Tooltip, rebindTargets,
                 image = image.Image, darkPlate = image.DarkPlate, lightPlate = image.LightPlate });
         }
         return result;
@@ -52,6 +69,7 @@ internal sealed partial class MainForm
 
     RuleReference ResolveWebRule(string? key) => RuleEditing.Catalog(controller).FirstOrDefault(r => r.Key == key)
         ?? throw new IOException(L.T("ruleTargetRequired"));
+    static bool IsRebind(JsonElement root) => root.TryGetProperty("rebind", out var rebind) && rebind.GetBoolean();
     (RuleReference? Original, TrayEntry? Target, bool Program) WebRuleDraft(JsonElement root)
     {
         string? originalId = root.TryGetProperty("originalId", out var original) ? original.GetString() : null;
@@ -62,6 +80,11 @@ internal sealed partial class MainForm
             throw new IOException(L.T("processUnavailableMessage"));
         string scope = root.GetProperty("scope").GetString() ?? "";
         if (scope is not ("program" or "single")) throw new InvalidDataException("Unknown rule scope.");
+        // 对话框打开后仍会扫描。保存前再次检查原图标是否恢复、候选是否仍可用。
+        if (IsRebind(root) &&
+            (rule?.Icon == null || entry == null || scope != "single" ||
+             WebEntries().Any(rule.Matches) || !RebindTargets(rule).Contains(entry.Key)))
+            throw new InvalidOperationException(L.T("ruleRebindExpired"));
         return (rule, entry, scope == "program");
     }
 
@@ -80,9 +103,15 @@ internal sealed partial class MainForm
         {
             if (action == "ruleSave")
             {
+                if (IsRebind(root))
+                {
+                    await ScanEntriesAsync(full: true);
+                    if (closing || IsDisposed)
+                        return null;
+                }
                 var draft = WebRuleDraft(root);
                 var before = RuleEditing.Capture(controller);
-                var saved = RuleEditing.Save(controller, draft.Original, draft.Target, draft.Program);
+                var saved = RuleEditing.Save(controller, draft.Original, draft.Target, draft.Program, WebEntries());
                 RememberWebRules(before);
                 try { if (!controller.Saved.RulesPaused) await controller.ApplyAsync(WebEntries()); }
                 catch (Exception ex) { throw new RuleSavedException(saved, ex); }

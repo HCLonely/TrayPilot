@@ -249,6 +249,7 @@
     "ruleDeleteMessage": "将删除 {0} 条规则。默认只移除规则，已经隐藏的图标保持当前状态。\n勾选下方选项可同时恢复匹配图标。",
     "ruleDeleteSuccess": "规则已删除，其余规则保持不变。",
     "ruleTargetRequired": "请先运行目标程序，并选择实际识别到的托盘图标。",
+    "ruleRebindExpired": "图标状态已变化，请关闭此窗口后重新检查规则。",
     "ruleTargetLocked": "编辑时保留原程序；更换程序请创建新规则。",
     "ruleOverlapError": "该目标已有相同规则，或与此程序的全部图标规则重叠。请编辑现有规则。",
     "ruleOperationBusy": "正在刷新或执行其他操作，请稍后重试。",

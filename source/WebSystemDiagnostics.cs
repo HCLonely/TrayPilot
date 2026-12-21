@@ -117,6 +117,7 @@ internal static partial class Diagnostics
         };
         Exception? failure = null; var checks = new List<string>();
         TestSystemVisibilityPreferences(folder, checks);
+        TestSystemBindingMonitor(folder, checks);
         L.Set(controller.Saved.Language);
         form.Shown += async (_, _) =>
         {
@@ -191,6 +192,37 @@ internal static partial class Diagnostics
                 await Request("await send('systemToggle',{bit:1,show:false})");
                 await Check("state.system.requested===1&&state.system.hidden===1&&systemNodes.get(1).querySelector('button').getAttribute('aria-checked')==='false'", "Hide request is acknowledged before the switch commits.");
                 if (new Controller(folder).Saved.HiddenSystemIcons != 1) throw new IOException("System mask not persisted."); checks.Add("System hide preference persists to real isolated settings.");
+                var monitor = DashboardField<SystemIconBindingMonitor>(form, "systemBindings");
+                var buildField = typeof(MainForm).GetField("systemIconBuild", DashboardFlags)!;
+                buildField.SetValue(form, "101.2");
+                monitor.NewSession();
+                monitor.Observe(snapshot, 1, 0, controller, "101.1");
+                var healthy = snapshot;
+                snapshot = snapshot with { Found = snapshot.Found & ~1, Hidden = 0 };
+                for (int i = 1; i <= 4; i++)
+                    monitor.Observe(snapshot, i + 1, i * 10_000, controller, "101.2");
+                Publish();
+                await Task.Delay(150);
+                await Check("state.system.warnings===1&&!$('#systemNavWarning').hidden&&systemNodes.get(1).classList.contains('needs-rebind')&&$('#systemReconnect').textContent===st('rebind')",
+                    "A confirmed post-update mismatch is marked in the sidebar, status card and rebind action.");
+                await core.ExecuteScriptAsync("chooseSystem(1);$('#toast').classList.remove('show')");
+                await Task.Delay(150);
+                using (var image = File.Create(output + ".rebind.png"))
+                    await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, image);
+                failConnect = true;
+                await Request("await reconnectSystem()");
+                await Check("!state.system.connected&&!$('#systemNavWarning').hidden&&state.system.requested===1&&$('#systemReconnect').textContent===st('rebind')",
+                    "A failed rebind retains the warning and the original preference for retry.");
+                failConnect = false;
+                await Request("await reconnectSystem()");
+                await Check("state.system.warnings===1&&$('#message').textContent===st('unresolved')&&state.system.requested===1",
+                    "A connection without the missing control retains the warning and saved mask.");
+                snapshot = healthy;
+                await Request("await reconnectSystem()");
+                await Check("state.system.warnings===0&&$('#systemNavWarning').hidden&&$('#message').textContent===st('rebound')&&state.system.requested===1&&state.system.hidden===1",
+                    "Verified rebinding clears the reminder while retaining the saved preference.");
+                if (new Controller(folder).Saved.SystemIconBuilds.GetValueOrDefault(1) != "101.2")
+                    throw new IOException("Rebinding did not persist the verified build.");
                 await Request("await send('systemToggle',{bit:1,show:true})");
                 if (restoreMask != 1) throw new IOException("Wrong explicit restoration mask."); checks.Add("Show sends an explicit restoration mask for the selected control.");
                 await Request("await send('systemToggle',{bit:16,show:false})");

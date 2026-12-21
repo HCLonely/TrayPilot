@@ -31,10 +31,20 @@ internal static class RuleEditing
         catch { controller.Saved.HiddenPaths = before.Paths; controller.Saved.HiddenIcons = before.Icons; throw; }
         if (restoreManual) controller.RestoreManualVisibility(next.ManualPaths, next.ManualIcons);
     }
-    internal static RuleReference Save(Controller controller, RuleReference? original, TrayEntry? target, bool program)
+    internal static RuleReference Save(Controller controller, RuleReference? original, TrayEntry? target, bool program,
+        IEnumerable<TrayEntry> entries)
     {
         var next = Validate(controller, original, target, program);
         string path = next.Path;
+        if (next.Icon is { } icon && target != null)
+        {
+            var known = original?.Icon?.Label == icon.Label ? original.Icon.OtherIdentities : null;
+            var others = entries.Where(e => Controller.SamePath(e.Path, path))
+                .Select(e => IconRule.From(e).Label).Where(label => label != icon.Label)
+                .Concat(known ?? []).Distinct().ToArray();
+            if (others.Length > 0)
+                next = next with { Icon = icon with { OtherIdentities = others } };
+        }
         var snapshot = Capture(controller);
         if (original != null) { snapshot.Paths.RemoveAll(p => original.Program && Controller.SamePath(p, original.Path)); snapshot.Icons.RemoveAll(i => i == original.Icon); }
         if (next.Program) snapshot.Paths.Add(path); else snapshot.Icons.Add(next.Icon!);

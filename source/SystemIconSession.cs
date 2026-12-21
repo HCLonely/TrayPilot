@@ -31,6 +31,7 @@ internal sealed class SystemIconSession : IDisposable
     internal int Ticks => view.ReadInt32(24);
     internal int Error => view.ReadInt32(28);
     internal int Acknowledged => view.ReadInt32(44);
+    internal bool RequestConfirmed => Acknowledged == request;
     internal int Requested => view.ReadInt32(8) & SystemIconCatalog.All;
     internal int ForcedShown => (view.ReadInt32(8) >> 16) & SystemIconCatalog.Language;
     internal int SourceStatus => view.ReadInt32(625024);

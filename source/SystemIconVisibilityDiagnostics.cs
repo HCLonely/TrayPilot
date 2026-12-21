@@ -2,6 +2,68 @@ namespace TrayPilot;
 
 internal static partial class Diagnostics
 {
+    static void TestSystemBindingMonitor(string folder, List<string> checks)
+    {
+        void Check(bool passed, string message)
+        {
+            if (!passed)
+                throw new IOException(message);
+            checks.Add(message);
+        }
+        var controller = new Controller(Path.Combine(folder, "system-build-test"));
+        var monitor = new SystemIconBindingMonitor();
+        var missing = SystemDashboardSample() with { Found = 0, Requested = 1 | 2 | 8 | 16 | 4, Hidden = 0, ForcedShown = 256 };
+        controller.SetSystemIconVisibility(missing.Requested, missing.ForcedShown);
+        int tick = 0;
+        long now = 0;
+        void Sample(SystemIconsSnapshot snapshot, string? build, int count = 1)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                now += 10_000;
+                monitor.Observe(snapshot, ++tick, now, controller, build);
+            }
+        }
+        Sample(missing, "100.1", 5);
+        Check(monitor.Warnings == 0, "An older settings file has no inferred Windows update or missing-control warning.");
+        var applied = missing with { Found = 15, Hidden = 15 };
+        Sample(applied, "100.1");
+        controller = new Controller(controller.SettingsFolder);
+        Check(controller.Saved.SystemIconBuilds.Count == 3 && controller.Saved.SystemIconBuilds[8] == "100.1",
+            "Only verified persistent controls retain their successful build across restarts.");
+        Sample(missing, "100.1", 5);
+        Sample(missing, null, 5);
+        Check(monitor.Warnings == 0, "Missing controls alone do not imply an update on an unchanged or unknown Windows build.");
+        Sample(missing, "100.2", 3);
+        monitor.NewSession();
+        Sample(missing, "100.2", 2);
+        now += 60_000;
+        Sample(missing, "100.2", 3);
+        Check(monitor.Warnings == 0, "Neither restarted Explorer nor a scan gap bypasses the grace period.");
+        Sample(missing, "100.2");
+        Check(monitor.Warnings == 11, "A Windows revision change flags only the previously verified volume, network and clock.");
+        Sample(applied, "100.2");
+        Check(monitor.Warnings == 0 && controller.Saved.SystemIconBuilds[1] == "100.2",
+            "Verified recovery clears warnings and advances the stored build.");
+        var shared = missing with { Requested = 16, Found = 48, Shared = true };
+        Sample(shared, "100.2", 5);
+        Check(monitor.Warnings == 0, "Shared indicators and absent language controls remain in their normal waiting states.");
+        Sample(shared with { Requested = 48, Found = 48 | 256, Hidden = 256 }, "100.2", 4);
+        Check(monitor.Warnings == (48 | 256), "Persistent hide and force-show mismatches are tracked independently.");
+        Sample(applied, "100.2");
+        for (int i = 0; i < 4; i++)
+        {
+            now += 10_000;
+            monitor.Observe(missing, tick, now, controller, "101.1");
+        }
+        Check(monitor.ConnectionWarning && monitor.Warnings == 0, "Frozen taskbar data raises a connection warning only.");
+        Sample(applied, "100.2");
+        Check(!monitor.ConnectionWarning, "A fresh healthy taskbar heartbeat clears the connection warning.");
+        controller.SetSystemIconVisibility(0, 0);
+        Check(new Controller(controller.SettingsFolder).Saved.SystemIconBuilds.Count == 0,
+            "Removed system preferences leave no build history for later unrelated preferences.");
+    }
+
     static void TestSystemVisibilityPreferences(string folder, List<string> checks)
     {
         void Check(bool passed, string message)

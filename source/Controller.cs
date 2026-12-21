@@ -3,6 +3,9 @@ using System.Text.Json;
 namespace TrayPilot;
 internal sealed record IconRule(string Path, uint Id, Guid Guid, string WindowClass)
 {
+    // 曾与目标同时出现的图标不应被当成它的新标识。旧配置没有此字段。
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? OtherIdentities { get; init; }
     internal static IconRule From(TrayEntry entry) => new(Controller.NormalizePath(entry.Path), entry.Id, entry.Guid,
         entry.Guid == Guid.Empty ? Native.WindowClass((nint)entry.Window) : "");
     internal bool Matches(TrayEntry entry) => Controller.SamePath(Path, entry.Path) &&
@@ -19,6 +22,7 @@ internal sealed class SavedState
     public Dictionary<string, int> ProgramHotkeys { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public int HiddenSystemIcons { get; set; }
     public int ForcedShownSystemIcons { get; set; }
+    public Dictionary<int, string> SystemIconBuilds { get; set; } = new();
     public bool UseLegacySystemIconDiscovery { get; set; }
     public string Language { get; set; } = L.SystemLanguage;
     public bool CloseToTray { get; set; } = true;
@@ -70,6 +74,7 @@ internal sealed class Controller
         state.Language = string.IsNullOrWhiteSpace(state.Language) ? L.SystemLanguage : state.Language;
         state.Theme = state.Theme is "light" or "dark" ? state.Theme : "system";
         state.HiddenSystemIcons &= SystemIconCatalog.All;
+        state.SystemIconBuilds ??= new();
         state.ForcedShownSystemIcons &= SystemIconCatalog.Language & ~state.HiddenSystemIcons;
         return state;
     }
@@ -169,10 +174,19 @@ internal sealed class Controller
     {
         SystemIconCatalog.ValidateVisibility(hidden, forcedShown);
         int previousHidden = Saved.HiddenSystemIcons, previousForced = Saved.ForcedShownSystemIcons;
+        var previousBuilds = Saved.SystemIconBuilds;
+        Saved.SystemIconBuilds = previousBuilds.Where(pair => (pair.Key & hidden & previousHidden) != 0)
+            .ToDictionary();
         Saved.HiddenSystemIcons = hidden;
         Saved.ForcedShownSystemIcons = forcedShown;
         try { Save(); }
-        catch { Saved.HiddenSystemIcons = previousHidden; Saved.ForcedShownSystemIcons = previousForced; throw; }
+        catch
+        {
+            Saved.HiddenSystemIcons = previousHidden;
+            Saved.ForcedShownSystemIcons = previousForced;
+            Saved.SystemIconBuilds = previousBuilds;
+            throw;
+        }
     }
     internal void AddRule(string path)
     {

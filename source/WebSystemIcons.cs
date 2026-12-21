@@ -24,10 +24,15 @@ internal sealed partial class MainForm
     {
         var snapshot = ReadWebSystemSnapshot();
         if (webSystemReconnecting) snapshot = snapshot with { Connecting = true };
+        int preferences = snapshot.Requested | snapshot.ForcedShown;
+        int warnings = snapshot.Connected ? systemBindings.Warnings &
+            SystemIconBindingMonitor.Mismatches(snapshot, controller.Saved.SystemIconBuilds, systemIconBuild) : 0;
         if (webSystemUndo.HasValue && (snapshot.Requested, snapshot.ForcedShown) != webSystemUndoExpected) webSystemUndo = null;
         return new
         {
             connected = snapshot.Connected, connecting = snapshot.Connecting, working = webSystemWorking,
+            warnings, connectionWarning = preferences != 0 && (systemBindings.ConnectionWarning ||
+                !snapshot.Connected && (systemBindings.Warnings & preferences) != 0),
             requested = snapshot.Requested, forcedShown = snapshot.ForcedShown, found = snapshot.Found, hidden = snapshot.Hidden,
             shared = snapshot.Shared, legacy = snapshot.Legacy, error = webSystemError.Length > 0 ? webSystemError : snapshot.Error,
             diagnostic = snapshot.Diagnostic, undo = webSystemUndo.HasValue,
@@ -139,14 +144,35 @@ internal sealed partial class MainForm
                 ? WebSystemConnectForDiagnostics != null ? await WebSystemConnectForDiagnostics(legacy)
                     : legacy.HasValue ? await ChangeSystemDiscoveryPageAsync(legacy.Value) : await ReconnectSystemIconsPageAsync()
                 : WebSystemChangeForDiagnostics != null ? await WebSystemChangeForDiagnostics(mask, restore, forcedShown) : await ChangeSystemIconsPageAsync(mask, restore, forcedShown);
+            if (reconnecting && (!result.Connected || result.Connecting))
+                throw new IOException(L.T("systemNativeUnavailable"));
             if (!reconnecting)
             {
                 webSystemUndo = action == "systemUndo" ? null : (before.Requested, before.ForcedShown);
                 webSystemUndoExpected = (result.Requested, result.ForcedShown);
             }
+            if ((result.Requested | result.ForcedShown) == 0)
+                systemBindings.Reset();
+            else if (result.Connected && !result.Connecting)
+            {
+                if (WebSystemConnectForDiagnostics != null)
+                    systemBindings.NewSession();
+                systemBindings.Observe(result, systemIconSession?.Ticks ?? 1, Environment.TickCount64, controller, systemIconBuild);
+            }
+            if (reconnecting)
+            {
+                int unresolved = SystemIconBindingMonitor.Mismatches(result, controller.Saved.SystemIconBuilds, systemIconBuild);
+                return new { unresolved, waiting = (result.Requested | result.ForcedShown) & ~result.Found };
+            }
             return null;
         }
-        catch (Exception ex) { webSystemError = ex.Message; throw; }
+        catch (Exception ex)
+        {
+            if (reconnecting && (before.Requested | before.ForcedShown) != 0)
+                systemBindings.ConnectionFailed(Environment.TickCount64);
+            webSystemError = ex.Message;
+            throw;
+        }
         finally { webSystemWorking = webSystemReconnecting = false; webForegroundOperation = false; UpdateTimer(); CompleteOperation(); }
     }
 }

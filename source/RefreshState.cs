@@ -5,14 +5,12 @@ internal sealed class ScanSession : IDisposable
     readonly ApplicationIconSource images = new();
     List<TrayEntry> previous = new();
     long lastFull;
+    internal bool LastScanWasFull { get; private set; }
     internal List<TrayEntry> Scan(bool forceFull)
     {
         long now = Environment.TickCount64;
-        if (forceFull || lastFull == 0 || now - lastFull >= 10000)
-        {
-            previous = Scanner.Scan(); lastFull = now;
-        }
-        else
+        LastScanWasFull = false;
+        if (!forceFull && lastFull != 0 && now - lastFull < 10000)
         {
             var current = new List<TrayEntry>(previous.Count);
             var processes = new Dictionary<uint, (string Path, long Start)>();
@@ -22,9 +20,15 @@ internal sealed class ScanSession : IDisposable
                 int state = Native.State(entry);
                 if (state is 0 or 1) current.Add(entry with { State = state });
             }
-            if (current.Count != previous.Count) { previous = Scanner.Scan(); lastFull = now; }
-            else previous = current;
+            if (current.Count == previous.Count)
+            {
+                previous = current;
+                return images.Apply(previous);
+            }
         }
+        previous = Scanner.Scan();
+        lastFull = now;
+        LastScanWasFull = true;
         return images.Apply(previous);
     }
     public void Dispose() => images.Dispose();

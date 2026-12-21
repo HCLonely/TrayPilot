@@ -63,6 +63,8 @@ The early ITrayNotify route remains diagnostic-only: managed and independent nat
 
 Web pages update existing rows and preserve images, selection, focus and scroll. Identical state causes no DOM mutations. Foreground automatic discovery runs every 2.5 seconds; background rule/recovery checks reuse the scan session. Startup bundles embedded HTML, CSS and scripts in memory, and preloads the reusable quick-control view. Loading failures provide retry.
 
+`RuleMismatchDetector` requires a missing single-icon target and a stable replacement at the same path and process instance for at least four consecutive full scans spanning 30 seconds. Pausing, a scan failure or a gap over 20 seconds resets the observation period. The optional `OtherIdentities` field records sibling icons when saving a rule. Icons seen alongside the original during this session and icons covered by other rules are also excluded. Confirming a rebind triggers a fresh scan and target validation. `--web-rules-live-test` exercises detection, rebinding and undo with controlled UID and GUID icons.
+
 ```powershell
 .\app\TrayPilot.exe --web-startup-test .\startup.json
 .\app\TrayPilot.exe --web-startup-live-test .\startup-live.json
@@ -124,6 +126,8 @@ This project is a prototype targeting **Windows 11 25H2**. Other Windows version
 - Missing tray records, unmatched paths, protected processes and special implementations may prevent discovery or control.
 
 ## System icon implementation
+
+`SystemIconBindingMonitor` checks active preferences every five seconds. Warnings require at least four consecutive observations spanning 30 seconds. Connection failures are tracked separately from visibility mismatches. Only detected controls are checked for visibility, with an exception for a shared microphone/location indicator when only one is selected. `SystemIconBuilds` stores the last verified Windows build and revision (UBR) for hidden volume, network and clock controls. Only a persistent absence after a build change triggers a missing-control warning. Rebinding reuses the current discovery method and waits for taskbar acknowledgement. `--web-system-bridge-test` simulates taskbar callbacks across an update and rebind.
 
 Language and supplementary language controls (masks 256 and 512) register `VisibilityProperty` callbacks on Explorer's XAML thread. Hidden controls are synchronously collapsed when Windows shows them; force-shown controls are synchronously made visible when Windows hides them. A root `LayoutUpdated` handler runs language-only discovery without reading images to find replacement controls. The existing 250 ms scan remains responsible for status publication, stale-control cleanup, root reconnection and recovery. Live RDP tracing showed Windows removing language items from the model collection, beyond XAML visibility guards.
 

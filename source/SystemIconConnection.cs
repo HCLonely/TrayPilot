@@ -9,6 +9,8 @@ internal sealed partial class MainForm
     bool systemIconDialogOpen, systemIconsReleasing;
     int systemIconsRequested;
     int systemIconsForcedShown;
+    readonly SystemIconBindingMonitor systemBindings = new();
+    string? systemIconBuild;
     readonly System.Windows.Forms.Timer systemIconWatch = new() { Interval = 5000 };
     void SetupSystemIconWatch()
     {
@@ -19,19 +21,41 @@ internal sealed partial class MainForm
     async Task ApplySavedSystemIcons()
     {
         if (closing || IsDisposed) return;
-        if ((systemIconsRequested | systemIconsForcedShown) == 0) { await ReleaseUnusedSystemIcons(); return; }
+        if ((systemIconsRequested | systemIconsForcedShown) == 0)
+        {
+            systemBindings.Reset();
+            await ReleaseUnusedSystemIcons();
+            return;
+        }
         if (systemIconsConnecting || systemIconsChanging) return;
-        if (systemIconSession is { Ticks: > 0, Error: 0, IsDisposed: false } current &&
+        if (systemIconSession is { IsDisposed: false, Ticks: > 0, Error: 0 } current &&
             current.Pid == SystemIconSession.ExplorerPid() && current.Requested == systemIconsRequested &&
             current.ForcedShown == systemIconsForcedShown &&
-            current.Legacy == controller.Saved.UseLegacySystemIconDiscovery) return;
-        try { var session = await ConnectSystemIcons(); session.Set(systemIconsRequested, forcedShown: systemIconsForcedShown); }
+            current.Legacy == controller.Saved.UseLegacySystemIconDiscovery)
+        {
+            var previous = (systemBindings.Warnings, systemBindings.ConnectionWarning);
+            if (current.RequestConfirmed && (systemIconsForcedShown == 0 || current.SourceStatus >= 0))
+                systemBindings.Observe(ReadSystemIconsSnapshot(false), current.Ticks, Environment.TickCount64, controller, systemIconBuild);
+            else
+                systemBindings.ConnectionFailed(Environment.TickCount64);
+            if (previous != (systemBindings.Warnings, systemBindings.ConnectionWarning))
+                PublishWebState();
+            return;
+        }
+        try
+        {
+            await ConnectSystemIcons();
+            webSystemError = "";
+            PublishWebState();
+        }
         catch (Exception ex)
         {
             if (!IsDisposed && !closing)
             {
                 lastStatus = ex.Message;
-                if (WebSystemVisible) { webSystemError = ex.Message; PublishWebState(); }
+                systemBindings.ConnectionFailed(Environment.TickCount64);
+                webSystemError = ex.Message;
+                PublishWebState();
             }
         }
     }
@@ -39,6 +63,7 @@ internal sealed partial class MainForm
     {
         controller.SetHiddenSystemIcons(0);
         systemIconsRequested = 0;
+        systemBindings.Reset();
         systemIconSession?.Set(0, forcedShown: systemIconsForcedShown);
         _ = ReleaseUnusedSystemIcons();
     }
@@ -60,7 +85,8 @@ internal sealed partial class MainForm
     }
     async Task<SystemIconSession> ConnectSystemIcons(bool force = false)
     {
-        if (!force && systemIconSession != null && systemIconSession.Pid == SystemIconSession.ExplorerPid() && systemIconSession.Ticks > 0 && systemIconSession.Error == 0 &&
+        if (!force && systemIconSession is { IsDisposed: false } && systemIconSession.Pid == SystemIconSession.ExplorerPid() && systemIconSession.Ticks > 0 && systemIconSession.Error == 0 &&
+            systemIconSession.Requested == systemIconsRequested && systemIconSession.ForcedShown == systemIconsForcedShown &&
             systemIconSession.Legacy == controller.Saved.UseLegacySystemIconDiscovery) return systemIconSession;
         if (systemIconsConnecting) throw new IOException(L.T("systemNativeConnecting"));
         systemIconsConnecting = true;
@@ -80,7 +106,13 @@ internal sealed partial class MainForm
                 int error = session.Error != 0 ? session.Error : session.SourceStatus; session.Dispose(); systemIconSession = null;
                 throw new IOException(L.F("systemNativeFailed", $"0x{error:X8}"));
             }
-            if ((systemIconsRequested | systemIconsForcedShown) != 0) session.Set(systemIconsRequested, forcedShown: systemIconsForcedShown);
+            systemIconBuild = SystemIconBindingMonitor.WindowsBuild();
+            if ((systemIconsRequested | systemIconsForcedShown) != 0)
+            {
+                int request = session.Set(systemIconsRequested, forcedShown: systemIconsForcedShown);
+                await AwaitSystemIconRequest(session, request);
+            }
+            systemBindings.NewSession();
             return session;
         }
         finally { systemIconsConnecting = false; _ = ReleaseUnusedSystemIcons(); }

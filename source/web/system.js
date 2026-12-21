@@ -5,6 +5,15 @@ const systemWords={
  title:['系统图标','System icons'],subtitle:['按你的习惯，整理主任务栏上的系统控件。','Arrange the system controls on your main taskbar.'],
  restore:['恢复全部系统图标','Restore all system icons'],scheme:['识别方案','Discovery method'],retry:['重试连接','Retry connection'],reconnect:['重新识别','Identify again'],
  connected:['系统图标已连接 · 主任务栏','System icons connected · Main taskbar'],connecting:['正在识别系统图标…','Identifying system icons…'],failed:['暂时无法连接 · 显示设置已保留','Connection unavailable · Preferences retained'],
+ rebind:['重新绑定','Rebind'],checkBindings:['部分系统图标设置可能已失效','Check system icon preferences'],
+ missingAfterUpdate:['Windows 更新后持续未识别','Not detected since Windows update'],
+ ineffective:['显示设置持续未生效','Preference not applied'],
+ rebindHelp:['点击“重新绑定”，再次识别主任务栏并应用已保存的设置。','Rebind to identify taskbar controls again and apply saved preferences.'],
+ rebindFallback:['若仍未生效，请检查 Windows 设置或切换识别方案。','If this does not work, check Windows settings or try another discovery method.'],
+ connectionWarning:['任务栏连接异常，建议重新绑定','Taskbar connection issue. Try rebinding.'],
+ unresolved:['部分设置仍未生效，请检查系统设置或切换识别方案。','Some preferences remain unapplied. Check Windows settings or try another discovery method.'],
+ rebound:['系统图标已重新绑定，显示设置已生效。','System icons rebound. Preferences applied.'],
+ waitingAfterReconnect:['已连接，暂未出现的控件将在出现后应用设置。','Connected. Preferences for absent controls will apply when they appear.'],
  connectingHelp:['首次使用或 Windows 更新后，可能需要联网准备兼容资源。','First use or a Windows update may require downloading compatibility resources.'],
  modern:['新版兼容方案','Modern compatibility method'],legacy:['旧方案','Legacy method'],
  all:['全部','All'],common:['常用控件','Common'],indicators:['状态提示','Indicators'],taskbar:['任务栏','Taskbar'],
@@ -39,6 +48,11 @@ function createSystemCard(item){
 function patchSystemGlyph(node,item){const img=node.querySelector('img');setAttr(img,'src',item.image);node.classList.toggle('native-image',!!item.imageNative)}
 function chooseSystem(bit){systemCurrent=bit;renderSystem();systemNodes.get(bit)?.focus({preventScroll:true})}
 function filterSystem(value){systemFilter=value;renderSystem()}
+function systemStatus(item){
+ const sys=systemState();
+ if(sys.connecting||!(sys.warnings&item.bit))return item.status;
+ return st(sys.found&item.bit?'ineffective':'missingAfterUpdate');
+}
 function renderSystem(){
  const sys=systemState();if(!sys.items.length)return;
  $('#systemPage').querySelectorAll('[data-system-text]').forEach(n=>setText(n,st(n.dataset.systemText)));
@@ -46,20 +60,30 @@ function renderSystem(){
  document.querySelectorAll('.system-dialog .close-btn').forEach(n=>setAttr(n,'aria-label',st('close')));
  for(const theme of ['light','dark']){const b=$('#system-'+theme);setText(b,t(theme));b.classList.toggle('active',state.theme===theme);setAttr(b,'aria-pressed',String(state.theme===theme));setAttr(b,'aria-label',t(theme))}
  const connecting=sys.connecting||sys.working&&!sys.connected;
+ const attention=!!(sys.warnings||sys.connectionWarning);
+ const badge=$('#systemNavWarning');
+ setProperty(badge,'hidden',!attention);
+ const title=st(sys.connectionWarning?'connectionWarning':'checkBindings');
+ setAttr(badge,'title',title);
+ setAttr(badge.parentElement,'aria-label',t('systemNav')+(attention?' · '+title:''));
+ const affected=sys.items.filter(item=>sys.warnings&item.bit).map(item=>item.name).join(state.language==='en-US'?', ':'、');
+ $('#systemConnection').classList.toggle('needs-rebind',attention&&!connecting);
  $('#systemConnection').classList.toggle('loading',connecting);$('#systemConnection').classList.toggle('failed',!connecting&&!sys.connected);
- setHtml($('#systemConnectionIcon'),icon(connecting?'refresh':sys.connected?'check':'info'));
- setText($('#systemConnectionTitle'),st(connecting?'connecting':sys.connected?'connected':'failed'));
- setText($('#systemConnectionDescription'),st(connecting?'connectingHelp':sys.legacy?'legacy':'modern'));
- setText($('#systemReconnect'),st(sys.connected?'reconnect':'retry'));
+ setHtml($('#systemConnectionIcon'),icon(connecting?'refresh':attention?'ruleWarning':sys.connected?'check':'info'));
+ setText($('#systemConnectionTitle'),connecting?st('connecting'):attention?title:st(sys.connected?'connected':'failed'));
+ setText($('#systemConnectionDescription'),connecting?st('connectingHelp'):attention?(affected?affected+' · ':'')+st('rebindHelp'):st(sys.legacy?'legacy':'modern'));
+ setText($('#systemReconnect'),st(attention?'rebind':sys.connected?'reconnect':'retry'));
  setText($('#systemSummary'),sys.connected?`${bitCount(sys.found)} ${st('recognized')} · ${bitCount(sys.hidden&sys.found)} ${st('hidden')} · ${bitCount(sys.requested&~sys.found)} ${st('waiting')} · ${st('configurable')}`:`${bitCount(sys.requested|sys.forcedShown)} ${st('retained')}`);
  $('#systemPage').querySelectorAll('[data-system-filter]').forEach(n=>{n.classList.toggle('active',n.dataset.systemFilter===systemFilter);setAttr(n,'aria-pressed',String(n.dataset.systemFilter===systemFilter))});
  const container=$('#systemEntries');
  for(const item of [...sys.items].sort((a,b)=>({common:0,indicators:1,taskbar:2}[a.group]-{common:0,indicators:1,taskbar:2}[b.group])||a.bit-b.bit)){
   let card=systemNodes.get(item.bit);if(!card){card=createSystemCard(item);systemNodes.set(item.bit,card);container.append(card)}
   setProperty(card,'hidden',systemFilter!=='all'&&item.group!==systemFilter);card.classList.toggle('selected',item.bit===systemCurrent);
-  setAttr(card,'aria-label',item.name+' · '+item.status);setText(card.querySelector('strong'),item.name);setAttr(card.querySelector('strong'),'title',item.name);patchSystemGlyph(card.querySelector('.system-glyph'),item);
+  const label=systemStatus(item);
+  card.classList.toggle('needs-rebind',!connecting&&!!(sys.warnings&item.bit));
+  setAttr(card,'aria-label',item.name+' · '+label);setText(card.querySelector('strong'),item.name);setAttr(card.querySelector('strong'),'title',item.name);patchSystemGlyph(card.querySelector('.system-glyph'),item);
   const button=card.querySelector('button');setAttr(button,'aria-checked',String(!(sys.requested&item.bit)));setAttr(button,'aria-label',st('show')+' '+item.name);
-  const status=card.querySelector('p');setText(status,item.status);setAttr(status,'title',item.status);status.classList.toggle('is-hidden',item.state==='systemNativeHidden');status.classList.toggle('waiting',item.state==='systemNativeWaiting'||item.state==='systemSharedIndicator');
+  const status=card.querySelector('p');setText(status,label);setAttr(status,'title',label);status.classList.toggle('is-hidden',item.state==='systemNativeHidden');status.classList.toggle('waiting',item.state==='systemNativeWaiting'||item.state==='systemSharedIndicator');
  }
  patchSystemDetails();updateSystemBusy();
 }
@@ -67,10 +91,17 @@ function patchSystemDetails(){
  const item=systemItem(systemCurrent);if(!item)return;
  const sys=systemState(),body=$('#systemDetail'),identity=systemCurrent+'|'+state.language;
  if(identity!==systemDetailIdentity){systemDetailIdentity=identity;setHtml(body,'<div class="system-hero"><span class="system-glyph"><img alt=""></span><div><h3></h3><p></p></div></div><p class="system-explanation"></p><div class="system-infobox system-force"><div class="system-force-heading"><strong id="systemForceLabel"></strong><button id="systemForceShow" class="system-switch" role="switch" aria-labelledby="systemForceLabel" aria-describedby="systemForceHelp" onclick="toggleSystemForceShow()"></button></div><p id="systemForceHelp"></p><p class="system-force-missing"></p></div><div class="system-infobox system-missing"><strong></strong><p></p></div><div class="system-infobox system-shared"><strong></strong><p></p></div><div class="system-infobox system-save"><strong></strong><p></p></div><p class="system-unavailable"></p><details class="system-technical"><summary></summary><pre></pre></details>')}
- patchSystemGlyph(body.querySelector('.system-glyph'),item);setText(body.querySelector('h3'),item.name);setText(body.querySelector('.system-hero p'),item.status);setText(body.querySelector('.system-explanation'),item.description);
+ patchSystemGlyph(body.querySelector('.system-glyph'),item);setText(body.querySelector('h3'),item.name);setText(body.querySelector('.system-hero p'),systemStatus(item));setText(body.querySelector('.system-explanation'),item.description);
  setProperty(body.querySelector('.system-force'),'hidden',![256,512].includes(systemCurrent));setText($('#systemForceLabel'),st('forceShow'));setText($('#systemForceHelp'),st(sys.requested&systemCurrent?'forceLocked':'forceHelp'));setText(body.querySelector('.system-force-missing'),st('forceScenario'));setAttr($('#systemForceShow'),'aria-checked',String(!!(sys.forcedShown&systemCurrent)));
  for(const [selector,title,help] of [['.system-missing','waitingTitle','waitingHelp'],['.system-shared','sharedTitle','sharedHelp'],['.system-save','saveTitle','saveHelp']]){const box=body.querySelector(selector);setText(box.querySelector('strong'),st(title));setText(box.querySelector('p'),st(help))}
- setProperty(body.querySelector('.system-missing'),'hidden',!sys.connected||!!(sys.found&item.bit));setProperty(body.querySelector('.system-shared'),'hidden',!(systemCurrent&48));
+ const warning=!!(sys.warnings&item.bit);
+ const missing=body.querySelector('.system-missing');
+ setProperty(missing,'hidden',!sys.connected||(!warning&&!!(sys.found&item.bit)));
+ if(warning){
+  setText(missing.querySelector('strong'),st('rebind'));
+  setText(missing.querySelector('p'),st('rebindHelp')+' '+st('rebindFallback'));
+ }
+ setProperty(body.querySelector('.system-shared'),'hidden',!(systemCurrent&48));
  setText(body.querySelector('.system-unavailable'),st('unavailable'));setProperty(body.querySelector('.system-unavailable'),'hidden',sys.connected);
  const technical=body.querySelector('.system-technical');setProperty(technical,'hidden',!sys.error&&!sys.diagnostic);setText(technical.querySelector('summary'),st('diagnostic'));setText(technical.querySelector('pre'),[sys.error,sys.diagnostic].filter(Boolean).join('\n'));
  setText($('#systemToggleSelected'),st(sys.requested&systemCurrent?'showAction':'hide'));
@@ -94,12 +125,20 @@ async function systemRequest(action,data={}){
 }
 async function toggleSystem(bit=systemCurrent){systemCurrent=bit;renderSystem();try{await systemRequest('systemToggle',{bit,show:!!(systemState().requested&bit)});toast(st('saved'))}catch(e){toast(e.message,true)}}
 async function toggleSystemForceShow(){try{await systemRequest('systemForceShow',{bit:systemCurrent,enabled:!(systemState().forcedShown&systemCurrent)});toast(st('saved'))}catch(e){toast(e.message,true)}}
-async function reconnectSystem(){try{await systemRequest('systemReconnect');toast(st('connected'))}catch(e){toast(e.message,true)}}
+function showSystemResult(result){
+ if(result?.unresolved)toast(st('unresolved'),true);
+ else if(result?.waiting)toast(st('waitingAfterReconnect'));
+ else toast(st(systemState().requested||systemState().forcedShown?'rebound':'connected'));
+}
+async function reconnectSystem(){
+ try{showSystemResult(await systemRequest('systemReconnect'))}
+ catch(e){toast(e.message,true)}
+}
 async function undoSystem(){try{await systemRequest('systemUndo');toast(st('undone'))}catch(e){toast(e.message,true)}}
 function openSystemDialog(id){if(pending||state.busy||systemState().working||systemState().connecting)return;const dialog=$('#'+id);systemDialogFocus.set(id,document.activeElement);setText(dialog.querySelector('.error'),'');if(id==='systemSchemeDialog')setProperty(dialog.querySelector('input[value="'+(systemState().legacy?'legacy':'modern')+'"]'),'checked',true);dialog.showModal();updateSystemBusy();dialog.querySelector('[data-system-cancel]').focus()}
 function closeSystemDialog(id){if(!pending&&!state.busy&&!systemState().working)$('#'+id).close()}
 for(const id of ['systemSchemeDialog','systemRestoreDialog']){
  const dialog=$('#'+id);dialog.addEventListener('cancel',e=>{if(pending||state.busy||systemState().working)e.preventDefault()});dialog.addEventListener('close',()=>{if(!dialog.open)systemDialogFocus.get(id)?.focus({preventScroll:true})});
- dialog.querySelector('form').onsubmit=async e=>{e.preventDefault();const scheme=id==='systemSchemeDialog';try{await systemRequest(scheme?'systemScheme':'systemRestore',scheme?{legacy:dialog.querySelector('input:checked').value==='legacy'}:{});dialog.close();toast(st(scheme?'connected':'restored'))}catch(error){const node=dialog.querySelector('.error');setText(node,error.message);node.focus()}};
+ dialog.querySelector('form').onsubmit=async e=>{e.preventDefault();const scheme=id==='systemSchemeDialog';try{const result=await systemRequest(scheme?'systemScheme':'systemRestore',scheme?{legacy:dialog.querySelector('input:checked').value==='legacy'}:{});dialog.close();if(scheme)showSystemResult(result);else toast(st('restored'))}catch(error){const node=dialog.querySelector('.error');setText(node,error.message);node.focus()}};
 }
 renderSystem();

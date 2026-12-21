@@ -1,6 +1,8 @@
 let ruleCurrent=null,ruleMode='all',ruleSelected=new Set(),ruleAnchor=null,ruleSortKey='name',ruleDescending=false;
 let ruleDetailIdentity='',ruleDetailSignature='',ruleEditing=null,ruleDeleting=[],ruleValidationSequence=0,ruleValidationTimer,ruleEditorValid=false;
 let queuedRuleTarget=null;
+let ruleRebinding=false;
+paths.ruleWarning='M12 3L2 21h20L12 3M12 10v4M12 17v.1';
 const pageScroll=new Map();
 const ruleNodes=new Map(),dialogFocus=new Map();
 const ruleWords={
@@ -11,6 +13,13 @@ const ruleWords={
  program:['此程序的所有图标','All icons for this program'],single:['仅此图标','This icon only'],programShort:['所有图标','All icons'],
  hidden:['已自动隐藏','Auto-hidden'],temporary:['本次暂时显示','Show for this session'],pending:['等待应用','Pending application'],waiting:['等待程序运行','Waiting for application'],paused:['自动隐藏已暂停','Auto-hide paused'],
  active:['自动隐藏运行中','Auto-hide running'],noRules:['尚未设置自动隐藏规则','No auto-hide rules yet'],
+ waitingIcon:['等待目标图标','Waiting for icon'],
+ mismatch:['标识可能已变更','Check icon'],review:['检查规则','Review rules'],rebind:['重新绑定','Rebind'],confirmRebind:['确认重新绑定','Confirm rebind'],
+ mismatchHelp:['同一程序出现了其他图标，原规则仍未匹配。请核对图标后再绑定。','Other icons are present for this application, but the rule still has no match. Verify the replacement before rebinding.'],
+ rebindSubtitle:['只更换此规则的目标图标，保留原程序路径。','Replace the target icon and keep the original application path.'],
+ noMatch:['暂未匹配到原图标','Original icon not found'],
+ chooseReplacement:['请选择要绑定的新图标…','Select a replacement icon…'],oldIdentity:['原标识','Previous identity'],
+ rebindExpired:['图标状态已变化，请关闭此窗口后重新检查规则。','The available icons have changed. Close this dialog and check the rule again.'],
  activeHelp:['匹配图标出现时自动隐藏，下次启动仍生效。','Hide matching icons when they appear; rules remain saved.'],
  pausedHelp:['规则仍保留，已经隐藏的图标保持当前状态。','Keep saved rules and the current visibility of all icons.'],
  emptyHelp:['为不常用的托盘图标创建规则，之后出现时自动隐藏。','Create a rule to hide an infrequently used tray icon whenever it appears.'],
@@ -30,7 +39,7 @@ const ruleWords={
  editorSubtitle:['选择目标与匹配范围，软件保持正常运行。','Choose a target and matching scope. The application keeps running.'],chooseTarget:['选择托盘图标','Choose a tray icon'],
  targetHelp:['从当前识别到的普通托盘图标中选择；同程序图标以提示和标识区分。','Choose a current application tray icon. Tooltips and identities distinguish icons from the same program.'],
  targetLocked:['编辑时保留原程序路径；可选择该程序的其他图标。','Keep the original program path; you can choose another icon from this program.'],
- keepIdentity:['保留已保存的匹配标识 · 程序未运行','Keep the saved identity · application not running'],noTargets:['尚未识别到普通托盘图标','No application tray icons detected'],
+ keepIdentity:['保留原标识 · 暂未匹配图标','Keep saved identity · no matching icon'],noTargets:['尚未识别到普通托盘图标','No application tray icons detected'],
  singleHelp:['精确匹配所选托盘图标，不影响同程序的其他图标。','Match only the selected tray icon, keeping its other icons unchanged.'],
  programHelp:['匹配相同程序路径，包括之后新出现的托盘图标。','Match this program path, including icons that appear later.'],
  recommended:['推荐','Recommended'],preview:['规则生效预览','Rule preview'],previewSingle:['仅隐藏所选托盘图标。','Hide only the selected tray icon.'],previewProgram:['隐藏该程序路径下的所有普通托盘图标。','Hide all application tray icons for this program path.'],
@@ -42,7 +51,17 @@ const ruleWords={
 };
 const rt=k=>(ruleWords[k]||[k,k])[state.language==='en-US'?1:0];
 const ruleCatalog=()=>state.ruleCatalog||[];
-const ruleRank=r=>({hidden:0,temporary:1,pending:2,waiting:3,paused:4}[r.state]??3);
+const ruleRank=r=>({mismatch:-1,hidden:0,temporary:1,pending:2,waiting:3,paused:4}[r.state]??3);
+function reviewRuleMismatch(){
+ const warnings=ruleCatalog().filter(r=>r.state==='mismatch');
+ if(!warnings.length)return;
+ const index=warnings.findIndex(r=>r.id===ruleCurrent);
+ focusRuleTarget({ruleId:warnings[(index+1)%warnings.length].id});
+}
+function openRuleAction(id){
+ const rule=ruleCatalog().find(r=>r.id===id);
+ if(rule)openRuleEditor(id,null,rule.state==='mismatch');
+}
 function goPage(page){command('navigate',{page})}
 function syncWebPage(){
  const pages=[['icons','iconsPage',['entries','detail']],['rules','rulesPage',['ruleEntries','ruleDetail']],['system','systemPage',['systemEntries','systemDetail']],['settings','settingsPage',['prefSettingsBody']],['about','aboutPage',['prefAboutBody']]];
@@ -68,17 +87,17 @@ function chooseRule(id,event={}){
  else ruleAnchor=id;
  ruleCurrent=id;renderRules();ruleNodes.get(id)?.focus({preventScroll:true});
 }
-function ruleStateHtml(rule){return icon(rule.state==='hidden'?'hidden':rule.state==='temporary'?'eye':rule.state==='paused'?'pause':'clock')+esc(rt(rule.state))}
+function ruleStateHtml(rule){return icon(rule.state==='mismatch'?'ruleWarning':rule.state==='hidden'?'hidden':rule.state==='temporary'?'eye':rule.state==='paused'?'pause':'clock')+esc(rt(rule.state))}
 function createRuleRow(rule){
  const row=document.createElement('div');row.className='rule-entry';row.dataset.id=rule.id;row.tabIndex=0;
  row.innerHTML='<input type="checkbox"><div class="appname"><span class="appicon"></span><div><strong></strong><small></small></div></div><span class="scope-pill"></span><span class="rule-state"></span><button class="rowaction"></button>';
  const id=rule.id;
  row.onclick=e=>{if(!e.target.closest('button,input'))chooseRule(id,e)};
  row.oncontextmenu=e=>openRuleMenu(id,e);
- row.ondblclick=e=>{if(!e.target.closest('button,input'))openRuleEditor(id)};
- row.onkeydown=e=>{if(e.target!==row)return;if(e.key==='ContextMenu'||e.shiftKey&&e.key==='F10'){openRuleMenu(id,e);return}if(e.key==='Enter'){e.preventDefault();openRuleEditor(id)}else if(e.key===' '){e.preventDefault();const checkbox=row.querySelector('input');checkbox.checked=!checkbox.checked;checkbox.dispatchEvent(new Event('change'))}};
+ row.ondblclick=e=>{if(!e.target.closest('button,input'))openRuleAction(id)};
+ row.onkeydown=e=>{if(e.target!==row)return;if(e.key==='ContextMenu'||e.shiftKey&&e.key==='F10'){openRuleMenu(id,e);return}if(e.key==='Enter'){e.preventDefault();openRuleAction(id)}else if(e.key===' '){e.preventDefault();const checkbox=row.querySelector('input');checkbox.checked=!checkbox.checked;checkbox.dispatchEvent(new Event('change'))}};
  row.querySelector('input').onchange=e=>{e.target.checked?ruleSelected.add(id):ruleSelected.delete(id);ruleCurrent=id;renderRules()};
- row.querySelector('button').onclick=()=>openRuleEditor(id);return row;
+ row.querySelector('button').onclick=()=>openRuleAction(id);return row;
 }
 function patchRuleRow(row,rule){
  const signature=JSON.stringify([rule,state.language]);
@@ -87,7 +106,11 @@ function patchRuleRow(row,rule){
   setText(row.querySelector('strong'),rule.name);setText(row.querySelector('small'),rule.proc);patchIcon(row.querySelector('.appicon'),rule);
   setHtml(row.querySelector('.scope-pill'),icon(rule.scope==='program'?'grid':'tray')+esc(rt(rule.scope==='program'?'programShort':'single')));
   const status=row.querySelector('.rule-state');setHtml(status,ruleStateHtml(rule));status.classList.toggle('ok',rule.state==='hidden');status.classList.toggle('temp',rule.state==='temporary');
-  setText(row.querySelector('button'),rt('editScope').split(state.language==='en-US'?' ':'匹配')[0]);setAttr(row.querySelector('button'),'aria-label',rt('edit')+' '+rule.name);
+  const mismatch=rule.state==='mismatch';
+  status.classList.toggle('mismatch',mismatch);
+  setAttr(status,'title',mismatch?rt('mismatchHelp'):rt(rule.state));
+  setText(row.querySelector('button'),mismatch?rt('rebind'):rt('editScope').split(state.language==='en-US'?' ':'匹配')[0]);
+  setAttr(row.querySelector('button'),'aria-label',rt(mismatch?'rebind':'edit')+' '+rule.name);
  }
  row.classList.toggle('selected',rule.id===ruleCurrent);setProperty(row.querySelector('input'),'checked',ruleSelected.has(rule.id));
 }
@@ -123,8 +146,12 @@ function patchRuleDetails(){
  if(rule){
   patchIcon(container.querySelector('.appicon'),rule);setText(container.querySelector('h3'),rule.name);setText(container.querySelector('.detailhero p'),rule.proc);
   setHtml(container.querySelector('.pill'),ruleStateHtml(rule));setText(container.querySelector('.rule-scope-value'),rt(rule.scope));setText(container.querySelector('.path'),rule.path);
-  setText(container.querySelector('.rule-count-value'),rule.liveCount?`${rule.liveCount} ${rt('matched')} · ${rule.hiddenCount} ${rt('hiddenCount')}`:rt('nextAppearance'));
-  setText(container.querySelector('.match-box p'),rt(rule.scope==='program'?'programMatch':'singleMatch'));
+  const mismatch=rule.state==='mismatch';
+  setText(container.querySelector('.rule-count-value'),rule.liveCount?`${rule.liveCount} ${rt('matched')} · ${rule.hiddenCount} ${rt('hiddenCount')}`:rt(mismatch?'noMatch':'nextAppearance'));
+  container.querySelector('.pill').classList.toggle('mismatch',mismatch);
+  setProperty($('#ruleTemporary'),'hidden',mismatch);
+  setText($('#ruleEdit span'),rt(mismatch?'rebind':'editScope'));
+  setText(container.querySelector('.match-box p'),rt(mismatch?'mismatchHelp':rule.scope==='program'?'programMatch':'singleMatch'));
   setProperty(container.querySelector('.technical'),'hidden',rule.scope==='program');setText(container.querySelector('.technical code'),rule.identity);
  }
  if(container.scrollTop!==scroll)container.scrollTop=scroll;
@@ -133,6 +160,13 @@ function renderRules(background=false){
  const live=new Set(ruleCatalog().map(r=>r.id));ruleSelected=new Set([...ruleSelected].filter(id=>live.has(id)));if(!live.has(ruleCurrent))ruleCurrent=ruleCatalog()[0]?.id??null;
  document.querySelectorAll('[data-rule-text]').forEach(node=>setText(node,rt(node.dataset.ruleText)));
  const programCount=ruleCatalog().filter(r=>r.scope==='program').length;
+ const warnings=ruleCatalog().filter(r=>r.state==='mismatch').length;
+ const review=rt('review')+' ('+warnings+')';
+ const badge=document.querySelectorAll('.nav .number')[1];
+ badge.classList.toggle('mismatch',warnings>0);
+ setAttr(badge,'title',warnings?review:t('rulesNav'));
+ setProperty($('#ruleReview'),'hidden',!warnings);
+ setText($('#ruleReview'),review);
  setHtml($('#ruleSummary'),`<span><b>${ruleCatalog().length}</b>${rt('rulesCount')}</span><i></i><span><b>${programCount}</b>${rt('programFilter')}</span><span><b>${ruleCatalog().length-programCount}</b>${rt('singleFilter')}</span><span class="rule-status">${icon('rules')}${rt(state.paused?'paused':ruleCatalog().length?'active':'noRules')}</span>`);
  setText($('#ruleAutoTitle'),rt(state.paused?'paused':ruleCatalog().length?'active':'noRules'));setText($('#ruleAutoDescription'),rt(state.paused?'pausedHelp':ruleCatalog().length?'activeHelp':'emptyHelp'));setText($('#rulePause'),rt(state.paused?'resume':'pause'));
  setProperty($('#ruleSearch'),'placeholder',rt('search'));
@@ -157,7 +191,12 @@ function updateRulesBusy(){
   setAttr(dialog.querySelector('form'),'aria-busy',String(working));
   dialog.querySelectorAll('button,select,input').forEach(node=>{if(node.id!=='ruleSave'&&!(node.name==='ruleScope'&&node.value==='single'))setProperty(node,'disabled',working)});
  }
- if($('#ruleEditor').open){const original=ruleCatalog().find(r=>r.id===ruleEditing);setProperty(document.querySelector('input[name=ruleScope][value=single]'),'disabled',working||(!$('#ruleTarget').value&&original?.scope!=='single'));setProperty($('#ruleSave'),'disabled',working||!ruleEditorValid);setText($('#ruleSave'),rt(working?'saving':ruleEditing?'save':'create'))}
+ if($('#ruleEditor').open){
+  const original=ruleCatalog().find(r=>r.id===ruleEditing);
+  setProperty(document.querySelector('input[name=ruleScope][value=single]'),'disabled',working||(!$('#ruleTarget').value&&original?.scope!=='single'));
+  setProperty($('#ruleSave'),'disabled',working||!ruleEditorValid);
+  setText($('#ruleSave'),rt(working?'saving':ruleRebinding?'confirmRebind':ruleEditing?'save':'create'));
+ }
  if($('#ruleDeleteDialog').open)setText($('#ruleDeleteConfirm'),rt(working?'deleting':'delete'));
  if(!working&&queuedRuleTarget){const target=queuedRuleTarget;queuedRuleTarget=null;focusRuleTarget(target)}
 }
@@ -175,20 +214,36 @@ function clearRuleSearch(){$('#ruleSearch').value='';ruleMode='all';renderRules(
 function openRuleDialog(id){const dialog=$('#'+id);dialogFocus.set(id,document.activeElement);dialog.showModal();updateRulesBusy()}
 function closeRuleDialog(id){if(!pending&&!state.busy)$('#'+id).close()}
 function restoreRuleDialogFocus(id){const original=dialogFocus.get(id);if(original?.isConnected&&!original.closest('[hidden]'))original.focus({preventScroll:true});else $('#ruleSearch').focus()}
-function openRuleEditor(id=null,targetId=null){
+function setRuleEditorMode(rebind,original){
+ ruleRebinding=rebind;
+ setProperty($('#ruleEditor .scopefield'),'hidden',rebind);
+ setProperty($('#ruleEditor .stepnum'),'hidden',rebind);
+ const subtitle=rebind?'rebindSubtitle':'editorSubtitle';
+ setAttr($('#ruleEditor .dialogheader p'),'data-rule-text',subtitle);
+ setText($('#ruleEditor .dialogheader p'),rt(subtitle));
+ setText($('#ruleEditorTitle'),rt(rebind?'rebind':original?'edit':'create'));
+ setText($('#ruleTargetHelp'),rebind?rt('mismatchHelp')+' '+rt('oldIdentity')+' · '+original.identity:rt(original?'targetLocked':'targetHelp'));
+}
+function openRuleEditor(id=null,targetId=null,rebind=false){
  if(pending||state.busy)return;
  ruleEditing=id;ruleEditorValid=false;ruleValidationSequence++;
- const original=ruleCatalog().find(r=>r.id===id),available=apps.filter(a=>!original||a.path.toLocaleLowerCase()===original.path.toLocaleLowerCase());
+ const original=ruleCatalog().find(r=>r.id===id);
+ const available=apps.filter(a=>rebind?original.rebindTargets.includes(a.id):!original||a.path.toLocaleLowerCase()===original.path.toLocaleLowerCase());
  const target=$('#ruleTarget');target.replaceChildren();
- if(!available.length){const option=new Option(original?rt('keepIdentity'):rt('noTargets'),'');target.add(option)}
- for(const app of available){const hint=(app.tooltip||app.proc).replace(/\s+/g,' '),ambiguous=available.some(other=>other.id!==app.id&&other.path===app.path&&(other.tooltip||other.proc).replace(/\s+/g,' ')===hint);target.add(new Option(`${app.name} · ${hint}${ambiguous?' · '+app.identity:''}`,app.id))}
+ if(rebind)target.add(new Option(rt('chooseReplacement'),''));
+ else if(!available.length||(original?.scope==='single'&&!original.liveCount))target.add(new Option(original?rt('keepIdentity'):rt('noTargets'),''));
+ for(const app of available){
+  const hint=(app.tooltip||app.proc).replace(/\s+/g,' ');
+  const ambiguous=available.some(other=>other.id!==app.id&&other.path===app.path&&(other.tooltip||other.proc).replace(/\s+/g,' ')===hint);
+  target.add(new Option(`${app.name} · ${hint}${rebind||ambiguous?' · '+app.identity:''}`,app.id));
+ }
  const desired=targetId??(original?available.find(a=>original.scope==='program'||a.identity===original.identity)?.id:null);
- if(desired&&available.some(a=>a.id===desired))target.value=desired;
+ if(!rebind&&desired&&available.some(a=>a.id===desired))target.value=desired;
  document.querySelector(`input[name=ruleScope][value=${original?.scope??'single'}]`).checked=true;
- setText($('#ruleEditorTitle'),rt(original?'edit':'create'));setText($('#ruleSave'),rt(original?'save':'create'));setText($('#ruleTargetHelp'),rt(original?'targetLocked':'targetHelp'));
+ setRuleEditorMode(rebind,original);
  setText($('#ruleError'),'');target.removeAttribute('aria-invalid');renderRules();openRuleDialog('ruleEditor');updateRulePreview();target.focus();
 }
-function ruleDraft(){return {originalId:ruleEditing,targetId:$('#ruleTarget').value||null,scope:document.querySelector('input[name=ruleScope]:checked').value}}
+function ruleDraft(){return {originalId:ruleEditing,targetId:$('#ruleTarget').value||null,scope:document.querySelector('input[name=ruleScope]:checked').value,rebind:ruleRebinding}}
 function updateRulePreview(validate=true){
  const original=ruleCatalog().find(r=>r.id===ruleEditing),app=apps.find(a=>a.id===$('#ruleTarget').value)??original;
  const selected=$('#ruleChosenApp');
@@ -197,6 +252,16 @@ function updateRulePreview(validate=true){
  else{selected.querySelector('.appicon').replaceChildren();setText(selected.querySelector('strong'),rt('noTargets'));setText(selected.querySelector('code'),'')}
  const scope=document.querySelector('input[name=ruleScope]:checked').value;
  setText($('#rulePreviewText'),rt(scope==='program'?'previewProgram':'previewSingle')+' '+rt(state.paused?'previewPaused':'previewActive'));
+ if(ruleRebinding){
+  const target=$('#ruleTarget');
+  const missing=original?.state!=='mismatch'||(target.value&&!original.rebindTargets.includes(target.value));
+  if(missing||!target.value){
+   clearTimeout(ruleValidationTimer);ruleValidationSequence++;ruleEditorValid=false;
+   setProperty($('#ruleSave'),'disabled',true);
+   setText($('#ruleError'),missing?rt('rebindExpired'):'');
+   return;
+  }
+ }
  updateRulesBusy();if(validate)validateRuleDraft();
 }
 function validateRuleDraft(){
@@ -211,7 +276,13 @@ async function saveWebRule(event){
  event.preventDefault();if(!ruleEditorValid||pending||state.busy)return;
  setText($('#ruleError'),'');ruleValidationSequence++;clearTimeout(ruleValidationTimer);
  try{const result=await ruleRequest('ruleSave',ruleDraft());ruleCurrent=result.id;ruleSelected=new Set();ruleMode='all';$('#ruleSearch').value='';$('#ruleEditor').close();renderRules();toast(rt('saved'))}
- catch(error){if(error.data?.saved){ruleEditing=error.data.id;setText($('#ruleEditorTitle'),rt('edit'));setText($('#ruleSave'),rt('save'))}setText($('#ruleError'),error.message);$('#ruleError').focus();ruleEditorValid=false;updateRulesBusy()}
+ catch(error){
+  if(error.data?.saved){
+   ruleEditing=error.data.id;
+   setRuleEditorMode(false,ruleCatalog().find(r=>r.id===ruleEditing));
+  }
+  setText($('#ruleError'),error.message);$('#ruleError').focus();ruleEditorValid=false;updateRulesBusy();
+ }
 }
 function openRuleDelete(ids){
  if(pending||state.busy)return;ruleDeleting=ids.filter(id=>ruleCatalog().some(r=>r.id===id));if(!ruleDeleting.length)return;

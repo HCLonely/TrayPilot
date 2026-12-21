@@ -3,7 +3,14 @@
 #rulesPage .details .detailbody{padding:16px 20px}#rulesPage .details .detailhero{margin-bottom:10px}#rulesPage .details .detailbody dl{margin:8px 0}#rulesPage .details .match-box{margin-top:12px;padding:10px}#rulesPage .details .match-box p{line-height:1.5}#rulesPage .details .pathbox{padding:8px}
 
 [hidden]{display:none!important}
-.rule-tablehead,.rule-entry{grid-template-columns:20px minmax(150px,1fr) 110px 116px 44px;gap:10px;padding-inline:16px}
+.rule-tablehead,.rule-entry{grid-template-columns:20px minmax(130px,1fr) 110px 116px 54px;gap:10px;padding-inline:16px}
+:root{--rule-warning:#935000}
+[data-theme=dark]{--rule-warning:#ffc478}
+.rule-state.mismatch,#ruleDetail .pill.mismatch,#ruleReview,.nav .number.mismatch{color:var(--rule-warning);font-weight:600}
+.nav .number.mismatch::before{content:"!";display:inline-block;margin-right:5px;border:1px solid currentColor;border-radius:50%;width:15px;line-height:15px;text-align:center}
+#ruleReview{border-color:currentColor;white-space:nowrap}
+#ruleReview:not([hidden])+#rulePause{margin-left:0}
+#ruleTargetHelp{overflow-wrap:anywhere}
 .rule-tablehead button{border:0;background:none;text-align:left;padding:0;min-height:24px;font-size:12px;color:var(--muted)}
 .rule-tablehead .sort-active{color:var(--blue)}.rule-entry .appname>div{min-width:0}.rule-entry .scope-pill,.rule-entry .rule-state{white-space:nowrap}
 #rulesPage .automation .btn{flex-shrink:0}#rulesPage .automation>div:nth-child(2){min-width:0}#rulesPage .automation .autoicon{flex-shrink:0}

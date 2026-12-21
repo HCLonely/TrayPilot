@@ -9,6 +9,7 @@ internal sealed partial class MainForm : Form
     bool autoRefreshEnabled = true;
     string lastStatus = "";
     readonly ScanSession scanSession = new();
+    readonly RuleMismatchDetector ruleMismatches = new();
     readonly bool initialized;
     bool ListVisible => Visible && WindowState != FormWindowState.Minimized;
     bool RulesActive => !controller.Saved.RulesPaused && (controller.Saved.HiddenPaths.Count != 0 || controller.Saved.HiddenIcons.Count != 0);
@@ -119,6 +120,24 @@ internal sealed partial class MainForm : Form
         catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
     }
     Task RefreshAsync() => RefreshSnapshotAsync(true);
+    async Task ScanEntriesAsync(bool full)
+    {
+        try
+        {
+            var scanned = await Task.Run(() => scanSession.Scan(full));
+            if (closing || IsDisposed)
+                return;
+            entries = scanned.Where(x => x.Pid != Environment.ProcessId).ToList();
+            if (scanSession.LastScanWasFull)
+                ruleMismatches.Observe(controller.Saved, entries, Environment.TickCount64);
+        }
+        catch
+        {
+            ruleMismatches.ResetEvidence();
+            throw;
+        }
+    }
+
     async Task RefreshSnapshotAsync(bool forceFull, bool operationOwned = false)
     {
         if ((!operationOwned && busy) || closing) return;
@@ -127,9 +146,8 @@ internal sealed partial class MainForm : Form
         try
         {
             bool full = forceFull || (ListVisible && (autoRefreshEnabled || WebRulesVisible));
-            var scanned = await Task.Run(() => scanSession.Scan(full));
+            await ScanEntriesAsync(full);
             if (closing || IsDisposed) return;
-            entries = scanned.Where(x => x.Pid != Environment.ProcessId).ToList();
             var matches = controller.RuleMatcher();
             var affected = controller.Saved.RulesPaused ? new HashSet<string>() : entries
                 .Where(x => x.State != 1 && matches(x) && !controller.IsTemporarilyShown(x)).Select(x => x.Key).ToHashSet();
