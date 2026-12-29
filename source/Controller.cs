@@ -38,6 +38,17 @@ internal sealed class SavedState
     public bool HideRulesHotkeyEnabled { get; set; }
     public int HideRulesHotkey { get; set; } = (int)(Keys.Control | Keys.Alt | Keys.H);
 }
+internal sealed record ManualVisibility(HashSet<string> Paths, Dictionary<string, TrayEntry> Icons);
+
+internal sealed class IconChange(TrayEntry entry, bool hidden)
+{
+    internal TrayEntry Entry { get; } = entry;
+    internal bool Hidden { get; } = hidden;
+    internal int Before { get; set; } = -1;
+    internal int? Observed { get; set; }
+    internal string? Error { get; set; }
+}
+
 internal sealed class Controller
 {
     readonly string file;
@@ -47,11 +58,18 @@ internal sealed class Controller
     void CheckStopping(bool asynchronous) { if (asynchronous && stopping) throw new OperationCanceledException(); }
     readonly HashSet<string> manuallyShown = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, TrayEntry> individuallyShown = new();
+    // “再次隐藏”只在本次运行中有效。恢复日志保存待恢复项，两者的生命周期不同。
+    readonly Dictionary<string, TrayEntry> restoredIcons = new();
     internal SavedState Saved { get; }
     internal string SettingsFolder => Path.GetDirectoryName(file)!;
     internal string? LoadWarning { get; private set; }
-    internal Controller(string folder)
+    internal ITrayAccess Tray { get; }
+    // 页面要同时感知已保存的设置和只在本次运行有效的手动例外。
+    internal long Revision { get; private set; }
+
+    internal Controller(string folder, ITrayAccess? tray = null)
     {
+        Tray = tray ?? WindowsTrayAccess.Instance;
         Directory.CreateDirectory(folder);
         file = System.IO.Path.Combine(folder, "settings.json");
         // Never silently discard an unreadable recovery journal.
@@ -99,7 +117,9 @@ internal sealed class Controller
         try { return Path.GetFullPath(path.Trim()).Replace('/', '\\'); }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return path.Trim(); }
     }
-    internal static bool SamePath(string first, string second) => string.Equals(NormalizePath(first), NormalizePath(second), StringComparison.OrdinalIgnoreCase);
+    internal static bool SamePath(string first, string second) =>
+        string.Equals(first, second, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(NormalizePath(first), NormalizePath(second), StringComparison.OrdinalIgnoreCase);
     internal bool HasRule(string path) => Saved.HiddenPaths.Any(x => SamePath(x, path));
     internal bool HasIconRule(TrayEntry entry) => Saved.HiddenIcons.Any(x => x.Matches(entry));
     internal bool HasRule(TrayEntry entry) => HasRule(entry.Path) || HasIconRule(entry);
@@ -116,30 +136,115 @@ internal sealed class Controller
                 entry.Guid == Guid.Empty && rule.Id == entry.Id && rule.WindowClass == (windowClass ??= Native.WindowClass((nint)entry.Window)));
         };
     }
+    internal IReadOnlyCollection<TrayEntry> RestoredIcons => restoredIcons.Values;
+
+    internal bool IsRestored(TrayEntry entry) =>
+        entry.State == 0 && restoredIcons.TryGetValue(entry.Key, out var restored) && SameInstance(entry, restored);
+
+    // 后台可能复用恢复前的扫描列表。只补查其中缺失的图标，其余项直接用扫描状态。
+    // 旧进程退出，或新进程复用相同 GUID 时，不能继承旧的操作范围。
+    internal void ReconcileRestored(IReadOnlyDictionary<string, TrayEntry> live)
+    {
+        foreach (var (key, restored) in restoredIcons)
+        {
+            if (live.TryGetValue(key, out var entry))
+            {
+                if (entry.State == 0 && SameInstance(entry, restored))
+                    continue;
+            }
+            else if (Tray.Owner(restored) == TrayOwner.Current && Tray.State(restored) == 0)
+            {
+                // 补查仅用于保留再次隐藏资格，不能改变规则匹配和重新绑定所依据的扫描列表。
+                continue;
+            }
+            restoredIcons.Remove(key);
+            Revision++;
+        }
+    }
+
+    void RecordVisibility(IconChange change)
+    {
+        var entry = change.Entry;
+        if (change.Hidden)
+        {
+            if (restoredIcons.Remove(entry.Key))
+                Revision++;
+        }
+        else if (change.Before == 1)
+        {
+            // 批量恢复可能包含原本可见的同程序图标，只记录真正从隐藏变为可见的项。
+            restoredIcons[entry.Key] = entry with { State = 0, IconSnapshot = null, LiveIconSnapshot = null };
+            Revision++;
+        }
+    }
+
     internal bool IsTemporarilyShown(TrayEntry entry) => IsTemporarilyShown(entry.Path) || individuallyShown.ContainsKey(entry.Key);
     internal void SetManualVisibility(TrayEntry entry, bool hidden)
     {
-        if (hidden) individuallyShown.Remove(entry.Key);
-        else if (HasRule(entry)) individuallyShown[entry.Key] = entry;
+        if (hidden || HasRule(entry))
+            RestoreIndividualException(entry, !hidden);
     }
+    internal bool HasIndividualException(TrayEntry entry) => individuallyShown.ContainsKey(entry.Key);
+
+    internal void RestoreIndividualException(TrayEntry entry, bool shown)
+    {
+        if (shown)
+        {
+            individuallyShown[entry.Key] = entry;
+            Revision++;
+        }
+        else if (individuallyShown.Remove(entry.Key))
+            Revision++;
+    }
+
     internal bool IsTemporarilyShown(string path) => manuallyShown.Contains(NormalizePath(path));
     internal void SetManualVisibility(string path, bool hidden)
     {
+        Revision++;
         foreach (var key in individuallyShown.Where(x => SamePath(x.Value.Path, path)).Select(x => x.Key).ToList()) individuallyShown.Remove(key);
         if (hidden) manuallyShown.Remove(NormalizePath(path));
         else if (HasRule(path) || Saved.HiddenIcons.Any(x => SamePath(x.Path, path))) manuallyShown.Add(NormalizePath(path));
     }
-    internal void ResetManualVisibility() { manuallyShown.Clear(); individuallyShown.Clear(); }
-    internal (string[] Paths, TrayEntry[] Icons) CaptureManualVisibility() => (manuallyShown.ToArray(), individuallyShown.Values.ToArray());
-    internal void RestoreManualVisibility(string[] paths, TrayEntry[] icons)
+    internal void ResetManualVisibility()
     {
-        manuallyShown.Clear(); individuallyShown.Clear();
-        foreach (var path in paths) manuallyShown.Add(path);
-        foreach (var entry in icons) individuallyShown[entry.Key] = entry;
+        manuallyShown.Clear();
+        individuallyShown.Clear();
+        Revision++;
+    }
+    internal ManualVisibility CaptureManualVisibility() => new(
+        new HashSet<string>(manuallyShown, StringComparer.OrdinalIgnoreCase),
+        new Dictionary<string, TrayEntry>(individuallyShown));
+
+    // 只反向应用本次编辑实际改动过的例外，保留之后对其他程序的操作。
+    internal void UndoManualChanges(ManualVisibility before, ManualVisibility after)
+    {
+        Revision++;
+        foreach (string path in before.Paths)
+        {
+            if (!after.Paths.Contains(path))
+                manuallyShown.Add(path);
+        }
+        foreach (string path in after.Paths)
+        {
+            if (!before.Paths.Contains(path))
+                manuallyShown.Remove(path);
+        }
+        foreach (var (key, entry) in before.Icons)
+        {
+            if (!after.Icons.ContainsKey(key))
+                individuallyShown.TryAdd(key, entry);
+        }
+        foreach (var key in after.Icons.Keys)
+        {
+            if (!before.Icons.ContainsKey(key))
+                individuallyShown.Remove(key);
+        }
     }
     internal void ActivateIconRule(TrayEntry entry)
     {
-        individuallyShown.Remove(entry.Key); manuallyShown.Remove(NormalizePath(entry.Path));
+        individuallyShown.Remove(entry.Key);
+        manuallyShown.Remove(NormalizePath(entry.Path));
+        Revision++;
     }
     internal void AddIconRule(TrayEntry entry)
     {
@@ -165,6 +270,7 @@ internal sealed class Controller
         }
         if (File.Exists(file)) File.Replace(file + ".tmp", file, file + ".bak");
         else File.Move(file + ".tmp", file);
+        Revision++;
     }
     internal void SetHiddenSystemIcons(int mask)
     {
@@ -203,96 +309,213 @@ internal sealed class Controller
         try { Save(); } catch { Saved.HiddenPaths = previous; throw; }
         manuallyShown.Remove(NormalizePath(path));
     }
-    internal void Hide(TrayEntry entry)
-        => HideCore(entry, false).GetAwaiter().GetResult();
-    async Task HideCore(TrayEntry entry, bool asynchronous)
-    {
-        CheckStopping(asynchronous);
-        if (!Scanner.SameOwner(entry)) return;
-        int before = Native.State(entry);
-        if (before != 0) return;
-        if (!Saved.Recovery.Any(x => x.Key == entry.Key))
-        {
-            Saved.Recovery.Add(entry);
-            try { Save(); } catch { Saved.Recovery.Remove(entry); throw; }
-        }
-        if (!Native.SetHidden(entry, true) || !await WaitForState(entry, 1, asynchronous)) throw new IOException(L.F("iconHideFailedMessage", entry.Name, entry.Id, entry.Guid));
-    }
-    internal void Show(TrayEntry entry)
-        => ShowCore(entry, false).GetAwaiter().GetResult();
-    async Task ShowCore(TrayEntry entry, bool asynchronous, bool save = true)
-    {
-        CheckStopping(asynchronous);
-        if (Scanner.SameOwner(entry) && Native.State(entry) == 1)
-        {
-            if (!Native.SetHidden(entry, false) || !await WaitForState(entry, 0, asynchronous)) throw new IOException(L.F("iconRestoreFailedMessage", entry.Name));
-        }
-        var removed = Saved.Recovery.Where(x => x.Key == entry.Key).ToList();
-        if (removed.Count == 0) return;
-        Saved.Recovery.RemoveAll(x => x.Key == entry.Key);
-        try { if (save) Save(); } catch { Saved.Recovery.AddRange(removed); throw; }
-    }
+    internal void Hide(TrayEntry entry) => ChangeManyAsync([entry], true, false).GetAwaiter().GetResult();
+
+    internal void Show(TrayEntry entry) => ChangeManyAsync([entry], false, false).GetAwaiter().GetResult();
+
     internal void Apply(List<TrayEntry> entries)
         => ApplyAsync(entries, false).GetAwaiter().GetResult();
+
     internal async Task ApplyAsync(List<TrayEntry> entries, bool asynchronous = true, bool freshSnapshot = false)
     {
-        var processes = new Dictionary<uint, (string Path, long Start)>();
-        var known = entries.ToDictionary(x => x.Key);
-        var staleEntries = Saved.Recovery.Where(x =>
-            !(freshSnapshot && known.TryGetValue(x.Key, out var live) && live.Pid == x.Pid && live.Started == x.Started && Controller.SamePath(live.Path, x.Path)) &&
-            (!Scanner.SameOwner(x, processes) || Native.State(x) < 0)).ToList();
-        foreach (var stale in staleEntries) Saved.Recovery.Remove(stale);
-        if (staleEntries.Count > 0)
-            try { Save(); } catch { Saved.Recovery.AddRange(staleEntries); throw; }
-        if (Saved.RulesPaused) return;
+        CheckStopping(asynchronous);
+        if (Saved.Recovery.Count > 0)
+        {
+            var processes = new Dictionary<uint, (string Path, long Start)>();
+            var known = freshSnapshot ? entries.ToDictionary(x => x.Key) : null;
+            // Explorer 重建时，即使进程和图标仍在，快照也可能缺项或暂时读不到状态。
+            // 只有已经确认的失效身份才可清理。其余记录留给下次恢复或重试。
+            var retained = Saved.Recovery.Where(entry =>
+                (known != null && known.TryGetValue(entry.Key, out var live) && SameInstance(live, entry)) ||
+                Tray.Owner(entry, processes) != TrayOwner.Gone).ToList();
+            if (retained.Count != Saved.Recovery.Count)
+                SaveRecovery(retained);
+        }
+        if (Saved.RulesPaused)
+            return;
+
         var matches = RuleMatcher();
         await ChangeManyAsync(entries.Where(x => (!freshSnapshot || x.State != 1) && matches(x) && !IsTemporarilyShown(x)), true, asynchronous);
     }
+
+    internal static bool SameInstance(TrayEntry first, TrayEntry second) =>
+        first.Key == second.Key && first.Pid == second.Pid && first.Started == second.Started &&
+        SamePath(first.Path, second.Path);
+
+    void SaveRecovery(List<TrayEntry> next)
+    {
+        var previous = Saved.Recovery;
+        Saved.Recovery = next;
+        try
+        {
+            Save();
+        }
+        catch
+        {
+            Saved.Recovery = previous;
+            throw;
+        }
+    }
+
     async Task<bool> WaitForState(TrayEntry entry, int state, bool asynchronous)
     {
         for (int i = 0; i < 20; i++)
         {
             CheckStopping(asynchronous);
-            if (Native.State(entry) == state) return true;
-            if (asynchronous) await Task.Delay(40); else Thread.Sleep(40);
+            if (Tray.State(entry) == state)
+                return true;
+            if (asynchronous)
+                await Task.Delay(40);
+            else
+                Thread.Sleep(40);
         }
-        return Native.State(entry) == state;
+        return Tray.State(entry) == state;
     }
+
     internal async Task ChangeManyAsync(IEnumerable<TrayEntry> entries, bool hidden, bool asynchronous = true,
-        Action<TrayEntry>? completed = null)
+        Action<TrayEntry>? completed = null, bool rememberRestored = true)
+    {
+        var changes = entries.DistinctBy(e => e.Key).Select(e => new IconChange(e, hidden)).ToList();
+        await ChangeBatchAsync(changes, asynchronous, rememberRestored: rememberRestored);
+        var errors = new List<string>();
+        foreach (var change in changes)
+        {
+            if (change.Error != null)
+                errors.Add(change.Error);
+            else if (change.Before is 0 or 1)
+                completed?.Invoke(change.Entry);
+        }
+        if (errors.Count != 0)
+            throw new IOException(string.Join(Environment.NewLine, errors));
+    }
+
+    // 普通操作、快捷键和撤销共用同一条写入路径。一次撤销可同时包含隐藏和恢复。
+    // 每一项都记录自己的操作前状态与错误，便于只重试失败项。
+    internal async Task ChangeBatchAsync(IReadOnlyList<IconChange> changes, bool asynchronous = true,
+        bool requireLive = false, Action<int>? progress = null, bool rememberRestored = true)
     {
         CheckStopping(asynchronous);
-        var targets = entries.DistinctBy(x => x.Key).ToList();
-        var before = Saved.Recovery.ToList();
-        if (hidden)
+        if (changes.Count == 0)
+            return;
+
+        var journal = Saved.Recovery.DistinctBy(e => e.Key).ToDictionary(e => e.Key);
+        bool added = false;
+        foreach (var change in changes)
         {
-            var recorded = Saved.Recovery.Select(x => x.Key).ToHashSet();
-            foreach (var entry in targets)
-                if (!recorded.Contains(entry.Key) && Scanner.SameOwner(entry) && Native.State(entry) == 0)
-                { Saved.Recovery.Add(entry); recorded.Add(entry.Key); }
-            // The entire batch is journaled before the first icon is hidden.
-            if (Saved.Recovery.Count != before.Count)
-                try { Save(); } catch { Saved.Recovery = before; throw; }
-        }
-        var errors = new List<string>();
-        foreach (var entry in targets)
+            var entry = change.Entry;
+            if (!change.Hidden)
+                continue;
             try
             {
-                if (hidden) await HideCore(entry, asynchronous); else await ShowCore(entry, asynchronous, save: false);
-                completed?.Invoke(entry);
+                if (Tray.Owner(entry) != TrayOwner.Current || Tray.State(entry) != 0)
+                    continue;
             }
-            catch (OperationCanceledException) when (stopping) { throw; }
-            catch (Exception ex) { errors.Add(ex.Message); }
-        if (!hidden && Saved.Recovery.Count != before.Count)
-            try { Save(); }
-            catch (Exception ex) { Saved.Recovery = before; errors.Add(ex.Message); }
-        if (errors.Count != 0) throw new IOException(string.Join(Environment.NewLine, errors));
+            catch (Exception ex)
+            {
+                // 单个目标的查询异常不应阻塞其余目标，也不能跳过该项的日志预写。
+                change.Error = ex.Message;
+                continue;
+            }
+            if (journal.TryGetValue(entry.Key, out var prior) && SameInstance(prior, entry))
+                continue;
+            journal[entry.Key] = entry;
+            added = true;
+        }
+        if (added)
+        {
+            // 第一项隐藏前先持久化整批记录。预写失败时不改变任何图标。
+            try
+            {
+                SaveRecovery(journal.Values.ToList());
+            }
+            catch (Exception ex)
+            {
+                foreach (var change in changes)
+                    change.Error = ex.Message;
+                return;
+            }
+        }
+
+        var restored = new Dictionary<string, IconChange>();
+        int processed = 0;
+        foreach (var change in changes)
+        {
+            CheckStopping(asynchronous);
+            processed++;
+            if (change.Error != null)
+            {
+                progress?.Invoke(processed);
+                continue;
+            }
+            var entry = change.Entry;
+            try
+            {
+                // 前一项可能等待过多轮任务栏确认，操作前必须重新核对身份。
+                var owner = Tray.Owner(entry);
+                if (owner == TrayOwner.Unknown)
+                    throw new IOException(L.F("iconStateUnavailable", entry.Name));
+                if (requireLive && owner == TrayOwner.Gone)
+                    throw new IOException(L.T("processUnavailableMessage"));
+                if (owner == TrayOwner.Current)
+                {
+                    change.Before = Tray.State(entry);
+                    if (change.Before is not (0 or 1))
+                        throw new IOException(L.F("iconStateUnavailable", entry.Name));
+                    int desired = change.Hidden ? 1 : 0;
+                    if (change.Before != desired)
+                    {
+                        // 预检时已隐藏、现在刚变为可见的图标可能没有日志。让下次操作重新预写。
+                        if (change.Hidden && (!journal.TryGetValue(entry.Key, out var saved) || !SameInstance(saved, entry)))
+                            throw new IOException(L.T("iconUnavailableMessage"));
+                        if (!Tray.SetHidden(entry, change.Hidden) || !await WaitForState(entry, desired, asynchronous))
+                        {
+                            change.Observed = Tray.State(entry);
+                            throw new IOException(change.Hidden
+                                ? L.F("iconHideFailedMessage", entry.Name, entry.Id, entry.Guid)
+                                : L.F("iconRestoreFailedMessage", entry.Name));
+                        }
+                    }
+                    change.Observed = desired;
+                    if (change.Hidden || rememberRestored)
+                        RecordVisibility(change);
+                }
+                if (!change.Hidden && journal.TryGetValue(entry.Key, out var record) && SameInstance(record, entry))
+                    restored[entry.Key] = change;
+            }
+            catch (OperationCanceledException) when (stopping)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                change.Error = ex.Message;
+            }
+            progress?.Invoke(processed);
+            // 大批量即时确认时仍让 WebView 和窗口消息有机会更新进度。
+            if (asynchronous && progress != null && processed < changes.Count && processed % 16 == 0)
+                await Task.Yield();
+        }
+
+        if (restored.Count == 0)
+            return;
+        try
+        {
+            // 已显示或确认进程退出的记录一次清理。读取失败的项目不在此集合中。
+            SaveRecovery(Saved.Recovery.Where(e => !restored.ContainsKey(e.Key)).ToList());
+        }
+        catch (Exception ex)
+        {
+            foreach (var change in restored.Values)
+                change.Error = ex.Message;
+        }
     }
     internal void RestoreManaged(bool temporarilyShow = false)
         => RestoreManagedAsync(temporarilyShow, false).GetAwaiter().GetResult();
     internal Task RestoreManagedAsync(bool temporarilyShow = false, bool asynchronous = true)
     {
+        // 启动和退出时的自动恢复只清理日志，不能成为下一次手动隐藏的目标。
         return ChangeManyAsync(Saved.Recovery.ToList(), false, asynchronous,
-            entry => { if (temporarilyShow) SetManualVisibility(entry.Path, hidden: false); });
+            entry => { if (temporarilyShow) SetManualVisibility(entry.Path, hidden: false); },
+            rememberRestored: temporarilyShow);
     }
 }

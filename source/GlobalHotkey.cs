@@ -4,7 +4,8 @@ internal sealed class GlobalHotkey(nint window, int baseId = 0x4A01) : IDisposab
 {
     int registeredId;
     Keys registeredKeys;
-    internal bool Matches(nint id) => registeredId != 0 && id == registeredId;
+    internal bool Registered => registeredId != 0;
+    internal bool Matches(nint id) => Registered && id == registeredId;
     internal static bool Valid(Keys keys)
     {
         var key = keys & Keys.KeyCode;

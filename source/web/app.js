@@ -19,8 +19,8 @@ function openItemMenu(id,event){
  event.preventDefault();closeItemMenu();
  const a=apps.find(a=>a.id===id);if(!a||pending||state.busy||state.page!=='icons'||document.querySelector('dialog[open]'))return;
  choose(id,{ctrlKey:false,shiftKey:false});itemMenuId=id;itemMenuFocus=rowNodes.get(id);
- const en=state.language==='en-US',label=(zh,enText)=>en?enText:zh;
- const actions=[['programHotkey',programHotkeyLabel(a.path)],['properties',t('properties')],['toggle',t(a.hidden?'restoreCurrent':'hideCurrent')],['rule',t(a.rule?'viewRule':'createRule')],['terminate',label('结束任务…','End task…'),!a.canTerminate],['hideProgram',label('隐藏此程序全部图标','Hide all program icons')],['showProgram',label('恢复此程序全部图标','Show all program icons')],['programRule',label('创建此程序隐藏规则','Create program hide rule')]];
+ const en=useEnglish(),label=(zh,enText)=>en?enText:zh;
+ const actions=[['programHotkey',programHotkeyLabel(a.path)],['properties',t('properties')],['toggle',t(a.hidden?'restoreCurrent':a.restored?'rehide':'hideCurrent')],['rule',t(a.rule?'viewRule':'createRule')],['terminate',label('结束任务…','End task…'),!a.canTerminate],['hideProgram',label('隐藏此程序全部图标','Hide all program icons')],['showProgram',label('恢复此程序全部图标','Show all program icons')],['programRule',label('创建此程序隐藏规则','Create program hide rule')]];
  itemMenu.replaceChildren();itemMenu.setAttribute('aria-label',a.name);
  for(const [action,title,disabled] of actions){const button=document.createElement('button');button.type='button';button.dataset.action=action;button.setAttribute('role','menuitem');button.textContent=title;if(action==='programHotkey')setHtml(button,programHotkeyMenuHtml(a.path));button.disabled=!!disabled;button.onclick=()=>runItemMenuAction(action);itemMenu.append(button)}
  itemMenu.hidden=false;const bounds=itemMenu.getBoundingClientRect(),row=itemMenuFocus.getBoundingClientRect();
@@ -47,6 +47,7 @@ document.addEventListener('scroll',()=>closeItemMenu(),true);window.addEventList
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const words={
  title:['图标管理','Icon management'],subtitle:['留下需要的图标，其余安静运行。','Keep what you need. Let the rest run quietly.'],
+ rehide:['再次隐藏','Hide again'],
  restore:['全部恢复','Restore managed icons'],hide:['隐藏','Hide'],show:['恢复','Show'],visible:['可见','Visible'],hidden:['已隐藏','Hidden'],
  search:['搜索图标名称或路径…','Search icon names or paths…'],all:['全部','All'],program:['此程序全部图标','All program icons'],single:['仅此图标','This icon only'],
  noResults:['未找到匹配图标','No matching icons'],noIcons:['暂时没有可管理的图标','No manageable icons yet'],clear:['清空搜索','Clear search'],refresh:['刷新列表','Refresh list'],
@@ -64,9 +65,9 @@ const words={
  keyboard:['双击隐藏 / 恢复 · Ctrl / Shift 多选','Double-click to toggle · Ctrl / Shift to select'],
  light:['浅色','Light'],dark:['深色','Dark'],nameHeader:['应用 / 进程','App / process'],stateHeader:['当前状态','Visibility'],ruleHeader:['自动隐藏规则','Auto-hide rule'],
  workspace:['工作空间','Workspace'],rulesNav:['隐藏规则','Hide rules'],systemNav:['系统图标','System icons'],settingsNav:['设置','Settings'],aboutNav:['关于与更新','About and updates'],
- detail:['图标详情','Icon details'],selectedOne:['选中 1 项','1 item focused'],actionHeader:['操作','Action'],ordinary:['仅普通软件图标','Application icons only'],closeToTray:['关闭窗口后继续在托盘运行','Continue in the tray after closing'],restoreCurrent:['恢复此图标','Show this icon']
+ detail:['图标详情','Icon details'],selectedOne:['选中 1 项','1 item focused'],actionHeader:['操作','Action'],ordinary:['仅普通软件图标','Application icons only'],closeToTray:['关闭窗口后继续在托盘运行','Continue in the tray after closing'],closeToExit:['关闭窗口时将提示退出','Closing the window prompts you to exit'],retryAll:['重试显示所有','Retry Show all'],restoreCurrent:['恢复此图标','Show this icon']
 };
-const t=k=>(words[k]||[k,k])[state.language==='en-US'?1:0];
+const t=k=>(words[k]||[k,k])[useEnglish()?1:0];
 const appIcon=a=>`<span class="appicon ${a.darkPlate?'monochrome':''} ${a.lightPlate?'dark-glyph':''}"><img src="${esc(a.image)}" alt="" width="32" height="32"></span>`;
 function toast(message,error=false){$('#message').textContent=message;$('#toast').classList.toggle('error',error);$('#toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),6500)}
 function send(action,data={}){
@@ -103,7 +104,7 @@ function matching(){
  const query=$('#search').value.trim().toLocaleLowerCase();
  const rank=a=>a.rule==='program'?2:a.rule==='single'?1:0;
  return apps.filter(a=>(mode==='all'||a.hidden===(mode==='hidden'))&&(a.name+' '+a.path+' '+a.tooltip).toLocaleLowerCase().includes(query))
- .sort((a,b)=>{let result=sortKey==='hidden'?Number(a.hidden)-Number(b.hidden):sortKey==='rule'?rank(a)-rank(b):a.name.localeCompare(b.name,state.language);if(result===0)result=a.name.localeCompare(b.name,state.language)||a.id.localeCompare(b.id);return descending?-result:result});
+ .sort((a,b)=>{let result=sortKey==='hidden'?Number(a.hidden)-Number(b.hidden):sortKey==='rule'?rank(a)-rank(b):displayLocale().compare(a.name,b.name);if(result===0)result=displayLocale().compare(a.name,b.name)||a.id.localeCompare(b.id);return descending?-result:result});
 }
 function choose(id,event){
  const results=matching(),start=results.findIndex(a=>a.id===anchor),end=results.findIndex(a=>a.id===id);
@@ -115,10 +116,11 @@ function choose(id,event){
 function updateBusy(){
  const working=state.busy||pending>0;
  if(working||state.page!=='icons'||!rowNodes.get(itemMenuId)?.isConnected)closeItemMenu();
- setText($('#busyNote'),t('busy'));$('#busyNote').classList.toggle('show',pending>0&&['change','restore'].includes(pendingAction));
+ setText($('#busyNote'),t('busy'));$('#busyNote').classList.toggle('show',pending>0&&['change','restore','rehide'].includes(pendingAction));
  setAttr($('.listpanel'),'aria-busy',String(working));
  $('#iconsPage').querySelectorAll('.top-actions button:not(#visibilityUndoButton),.entry .rowaction,.detailactions button,.rulebox button,.program-hotkey,.pathbox button,.tablefoot button').forEach(b=>setProperty(b,'disabled',working));
  setProperty($('#autoRefresh'),'disabled',working);
+ setProperty($('#retryShowAll'),'disabled',working);
  if(typeof updateRulesBusy==='function')updateRulesBusy();
  if(typeof updateSystemBusy==='function')updateSystemBusy();
  if(typeof updatePreferencesBusy==='function')updatePreferencesBusy();
@@ -159,8 +161,9 @@ function patchRow(row,a){
   const visibility=row.querySelector('.state');visibility.classList.toggle('visible',!a.hidden);
   setHtml(visibility,icon(a.hidden?'hidden':'eye')+t(a.hidden?'hidden':'visible'));
   setText(row.querySelector('.rule'),a.rule?t(a.rule):'—');
-  setText(row.querySelector('button'),t(a.hidden?'show':'hide'));
-  setAttr(row.querySelector('button'),'aria-label',t(a.hidden?'show':'hide')+' '+a.name);
+  const action=t(a.hidden?'show':a.restored?'rehide':'hide');
+  setText(row.querySelector('button'),action);
+  setAttr(row.querySelector('button'),'aria-label',action+' '+a.name);
  }
  row.classList.toggle('selected',a.id===current);
  setProperty(row.querySelector('input'),'checked',selected.has(a.id));
@@ -207,23 +210,35 @@ function patchDetails(){
   setHtml(detail.querySelector('.rulebox strong'),icon('rules')+t(a.rule?'viewRule':'createRule'));
   setHtml(detail.querySelector('.rulebox p'),a.rule?esc(t(a.rule))+'<br>'+t('ruleKeep'):t('ruleHelp'));
   setText(detail.querySelector('.rulebox button'),t(a.rule?'viewRule':'createRule')+' →');
-  setHtml($('#detailactions .primary'),icon(a.hidden?'eye':'hidden')+t(a.hidden?(a.rule?'temporary':'restoreCurrent'):'hideCurrent'));
+  setHtml($('#detailactions .primary'),icon(a.hidden?'eye':'hidden')+t(a.hidden?(a.rule?'temporary':'restoreCurrent'):a.restored?'rehide':'hideCurrent'));
   setText($('#detailactions p'),t(a.hidden&&a.rule?'ruleKeep':'noClose'));setText($('#detailactions .secondary-action'),t('properties'));
   setHtml(detail.querySelector('.program-hotkey'),programHotkeyButtonHtml(a.path));setAttr(detail.querySelector('.program-hotkey'),'aria-label',programHotkeyLabel(a.path));
-  const end=$('#detailactions .feedback-end');end.hidden=!a.canTerminate;setText(end,state.language==='en-US'?'End task…':'结束任务…');
+  const end=$('#detailactions .feedback-end');end.hidden=!a.canTerminate;setText(end,useEnglish()?'End task…':'结束任务…');
  }
  if(detail.scrollTop!==scroll)detail.scrollTop=scroll;
 }
 function render(background=false){
  const result=matching(),count=apps.filter(a=>a.hidden).length;
  setHtml($('#summary'),`<span><b>${apps.length}</b>${t('icons')}</span><i></i><span><b>${apps.length-count}</b>${t('visible')}</span><span><b>${count}</b>${t('hidden')}</span><span class="rule-status">${icon('rules')}${state.rules} ${t('rules')} · ${t(state.paused?'rulesPaused':state.rules?'rulesRunning':'noRules')}</span>`);
- setHtml($('.health strong'),'<i class="dot"></i>'+t(state.paused?'rulesPaused':state.rules?'rulesRunning':'noRules'));setText($('.health p'),state.rules+' '+t('rules'));
+ setHtml($('.health strong'),'<i class="dot"></i>'+t(state.paused?'rulesPaused':state.rules?'rulesRunning':'noRules'));setText($('.health p'),state.notice||state.rules+' '+t('rules'));
+ $('.health').classList.toggle('has-notice',!!state.notice);
+ setAttr($('.health p'),'title',state.notice||'');
+ const restored=state.operation?.restoredCount||0;
+ const rehide=$('#rehideRestored');
+ setProperty(rehide,'hidden',!restored);
+ if(restored){
+  const {label,title}=rehideText(restored);
+  setText(rehide.querySelector('span'),label);
+  setAttr(rehide,'title',title);
+ }
+ setText($('#retryShowAll'),t('retryAll'));
+ setProperty($('#retryShowAll'),'hidden',!state.canRetryShowAll);
  const counters=document.querySelectorAll('.nav .number');setText(counters[0],apps.length);setText(counters[1],state.rules);
  setText($('.top h2'),t('title'));setText($('.top p'),t('subtitle'));setText(document.querySelector('[data-text=restore]'),t('restore'));
  setText($('.navlabel'),t('workspace'));document.querySelectorAll('.nav').forEach((b,i)=>{const label=t(['title','rulesNav','systemNav','settingsNav','aboutNav'][i]);setText(b.querySelector('span'),label);setAttr(b,'aria-label',label)});
- setText($('.filterrow small'),t('ordinary'));setText($('.tablehead>span:last-child'),t('actionHeader'));setText($('.bottom>span'),t('closeToTray'));
+ setText($('.filterrow small'),t('ordinary'));setText($('.tablehead>span:last-child'),t('actionHeader'));setText($('.bottom>span'),t(state.closeToTray===false?'closeToExit':'closeToTray'));
  const heading=$('.detailhead').firstChild;if(heading.nodeValue!==t('detail'))heading.nodeValue=t('detail');setText($('.detailhead span'),current?t('selectedOne'):'—');
- setProperty($('#search'),'placeholder',t('search'));setAttr(document.documentElement,'lang',state.language);
+ setProperty($('#search'),'placeholder',t('search'));setAttr(document.documentElement,'lang',displayLocale().locale);
  document.querySelectorAll('[data-filter]').forEach(b=>{const active=b.dataset.filter===mode;b.classList.toggle('active',active);setAttr(b,'aria-pressed',active);setText(b,t(b.dataset.filter==='all'?'all':b.dataset.filter))});
  for(const key of ['name','hidden','rule']){const b=$('#sort-'+key);setText(b,t(key==='name'?'nameHeader':key==='hidden'?'stateHeader':'ruleHeader')+(sortKey===key?(descending?' ↓':' ↑'):''));b.classList.toggle('sort-active',sortKey===key)}
  document.querySelectorAll('.views button').forEach(b=>{const active=(b.id==='gridView')===grid;b.classList.toggle('active',active);setAttr(b,'aria-pressed',active)});
@@ -247,9 +262,19 @@ function receive(message){
   const {busy,...snapshot}=message,signature=JSON.stringify(snapshot);
   if(signature===lastReceivedState){state=message;updateBusy();return;}
   lastReceivedState=signature;
+  if(message.notice&&message.notice!==state.notice){
+   toast(message.notice,true);
+  }else if(!message.notice&&state.notice&&$('#message').textContent===state.notice){
+   $('#toast').classList.remove('show');
+  }
   const live=new Set(message.entries.map(a=>a.id));selected=new Set([...selected].filter(id=>live.has(id)));
   apps=message.entries;state=message;if(!live.has(current))current=apps[0]?.id??null;render(true);
   if(typeof renderRules==='function'){renderRules(true);syncWebPage()}if(typeof renderSystem==='function')renderSystem();if(typeof renderPreferences==='function')renderPreferences();if(typeof renderFeedback==='function')renderFeedback();presentStartup();
+ }else if(message.type==='visibilityProgress'){
+  const op=state.operation;
+  if(op?.phase==='working'&&op.serial===message.serial){
+   setText($('#feedbackTitle'),ft(`正在处理图标 ${message.processed} / ${op.total}…`,`Updating icons ${message.processed} / ${op.total}…`));
+  }
  }else if(message.type==='result'){
   const request=requests.get(message.requestId);if(!request)return;clearTimeout(request.timer);requests.delete(message.requestId);
   if(message.success)request.resolve(message.data);else{const error=Error(message.error||t('failed'));error.data=message.data;request.reject(error)}
@@ -261,6 +286,8 @@ function receive(message){
  }else if(message.type==='operationError'){toast(message.error,true);
  }
 }
+$('#rehideRestored').addEventListener('click',()=>command('rehide'));
+$('#retryShowAll').addEventListener('click',()=>command('retryShowAll'));
 $('#search').oninput=()=>render();
 $('#selectAll').onchange=e=>{matching().forEach(a=>e.target.checked?selected.add(a.id):selected.delete(a.id));render()};
 document.addEventListener('keydown',e=>{if(state.page!=='icons'||document.querySelector('dialog[open]'))return;if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();$('#search').focus()}if(e.key==='Escape')$('#toast').classList.remove('show');const digit=e.code?.match(/^Digit([123])$/)?.[1]??e.key;if(e.ctrlKey&&e.shiftKey&&['1','2','3'].includes(digit)){e.preventDefault();sortBy(['name','hidden','rule'][Number(digit)-1])}});

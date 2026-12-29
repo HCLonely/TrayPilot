@@ -20,19 +20,32 @@ internal sealed partial class MainForm
 
     SystemIconsSnapshot ReadWebSystemSnapshot() => WebSystemReadForDiagnostics?.Invoke() ?? ReadSystemIconsSnapshot();
 
+    sealed record SystemPageState(string Language, bool Working, int Warnings, bool ConnectionWarning, string Error, bool Undo);
+    SystemPageState? cachedSystemPage;
+    SystemIconsSnapshot? cachedSystemSnapshot;
+    object? cachedSystemData;
+
     object WebSystemState()
     {
-        var snapshot = ReadWebSystemSnapshot();
+        // 后台页面只需要连接与可见性概要，不读取共享内存中的像素和诊断明细。
+        var snapshot = WebSystemReadForDiagnostics?.Invoke() ??
+            ReadSystemIconsSnapshot(includeDetails: WebSystemVisible && systemIconDialogOpen);
         if (webSystemReconnecting) snapshot = snapshot with { Connecting = true };
         int preferences = snapshot.Requested | snapshot.ForcedShown;
         int warnings = snapshot.Connected ? systemBindings.Warnings &
             SystemIconBindingMonitor.Mismatches(snapshot, controller.Saved.SystemIconBuilds, systemIconBuild) : 0;
         if (webSystemUndo.HasValue && (snapshot.Requested, snapshot.ForcedShown) != webSystemUndoExpected) webSystemUndo = null;
-        return new
+        bool connectionWarning = preferences != 0 && (systemBindings.ConnectionWarning ||
+            !snapshot.Connected && (systemBindings.Warnings & preferences) != 0);
+        var page = new SystemPageState(L.Current, webSystemWorking, warnings, connectionWarning, webSystemError, webSystemUndo.HasValue);
+        if (cachedSystemData != null && page == cachedSystemPage && snapshot.SameDisplay(cachedSystemSnapshot))
+            return cachedSystemData;
+        cachedSystemSnapshot = snapshot.CopyDisplay();
+        cachedSystemPage = page;
+        return cachedSystemData = new
         {
             connected = snapshot.Connected, connecting = snapshot.Connecting, working = webSystemWorking,
-            warnings, connectionWarning = preferences != 0 && (systemBindings.ConnectionWarning ||
-                !snapshot.Connected && (systemBindings.Warnings & preferences) != 0),
+            warnings, connectionWarning,
             requested = snapshot.Requested, forcedShown = snapshot.ForcedShown, found = snapshot.Found, hidden = snapshot.Hidden,
             shared = snapshot.Shared, legacy = snapshot.Legacy, error = webSystemError.Length > 0 ? webSystemError : snapshot.Error,
             diagnostic = snapshot.Diagnostic, undo = webSystemUndo.HasValue,
@@ -45,7 +58,7 @@ internal sealed partial class MainForm
                     group = item.Mask <= 8 ? "common" : item.Mask is 256 or 512 or 2048 ? "taskbar" : "indicators",
                     state = snapshot.StateKey(item.Mask), status = L.T(snapshot.StateKey(item.Mask)), image = cached.Image,
                     imageNative = cached.Native };
-            })
+            }).ToArray()
         };
     }
 

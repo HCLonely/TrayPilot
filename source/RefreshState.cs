@@ -1,6 +1,6 @@
 namespace TrayPilot;
 
-internal sealed class ScanSession : IDisposable
+internal sealed class ScanSession(Func<List<TrayEntry>>? scanner = null) : IDisposable
 {
     readonly ApplicationIconSource images = new();
     List<TrayEntry> previous = new();
@@ -8,6 +8,11 @@ internal sealed class ScanSession : IDisposable
     internal bool LastScanWasFull { get; private set; }
     internal List<TrayEntry> Scan(bool forceFull)
     {
+        if (scanner != null)
+        {
+            LastScanWasFull = true;
+            return scanner();
+        }
         long now = Environment.TickCount64;
         LastScanWasFull = false;
         if (!forceFull && lastFull != 0 && now - lastFull < 10000)

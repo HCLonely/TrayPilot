@@ -1,53 +1,134 @@
 namespace TrayPilot;
 internal sealed partial class MainForm
 {
-    bool? pendingVisibilityPreset;
+    readonly Queue<Func<Task>> pendingShortcuts = new();
+    bool dispatchScheduled;
+    bool retryShowAll;
+
     void CompleteOperation()
     {
         busy = false;
-        UpdateDashboard();
-        if (exitRequested && !closing && !IsDisposed)
-        {
-            BeginInvoke(() => { if (!busy && !closing && !IsDisposed && exitRequested) _ = ExitAsync(); });
+        if (closing || IsDisposed)
             return;
-        }
-        if (pendingVisibilityPreset == null || closing || IsDisposed) return;
-        BeginInvoke(() =>
+        UpdateDashboard();
+        if (dispatchScheduled || (!exitRequested && pendingShortcuts.Count == 0))
+            return;
+        dispatchScheduled = true;
+        // 在 UI 消息循环下一轮开始，避免在上一条命令的 finally 中重入。
+        SynchronizationContext.Current!.Post(state =>
         {
-            if (IsDisposed || closing || busy || pendingVisibilityPreset is not bool next) return;
-            pendingVisibilityPreset = null; _ = ApplyVisibilityPresetAsync(next);
-        });
+            dispatchScheduled = false;
+            if (closing || IsDisposed || busy)
+                return;
+            if (exitRequested)
+            {
+                pendingShortcuts.Clear();
+                _ = ExitAsync();
+                return;
+            }
+            if (pendingShortcuts.TryDequeue(out var next))
+                _ = next();
+        }, null);
     }
+
     internal async Task ApplyVisibilityPresetAsync(bool hideMatches)
     {
-        if (closing || IsDisposed) return;
-        if (busy) { pendingVisibilityPreset = hideMatches; return; }
+        if (closing || IsDisposed || exitRequested)
+            return;
+        if (busy || dispatchScheduled)
+        {
+            pendingShortcuts.Enqueue(() => ApplyVisibilityPresetAsync(hideMatches));
+            return;
+        }
         EnsureUiContext();
-        pendingVisibilityPreset = null; busy = true;
+        busy = true;
+        shortcutError = "";
+        retryShowAll = false;
         try
         {
-            var scanned = await Task.Run(visibilityScanner);
-            if (IsDisposed || closing) return;
-            entries = scanned.Where(x => x.Pid != Environment.ProcessId).ToList();
-            bool previous = controller.Saved.RulesPaused, previousTray = controller.Saved.ShowTrayIcon;
+            bool previous = controller.Saved.RulesPaused;
+            bool previousTray = controller.Saved.ShowTrayIcon;
             controller.Saved.RulesPaused = !hideMatches;
-            if (!hideMatches) controller.Saved.ShowTrayIcon = true;
-            try { controller.Save(); } catch { controller.Saved.RulesPaused = previous; controller.Saved.ShowTrayIcon = previousTray; throw; }
-            if (!hideMatches && trayIcon != null) trayIcon.Visible = true;
+            if (!hideMatches)
+                controller.Saved.ShowTrayIcon = true;
             try
             {
-                if (hideMatches) { controller.ResetManualVisibility(); await controller.ApplyAsync(entries); }
-                else
+                controller.Save();
+            }
+            catch
+            {
+                controller.Saved.RulesPaused = previous;
+                controller.Saved.ShowTrayIcon = previousTray;
+                throw;
+            }
+            if (!hideMatches)
+            {
+                if (trayIcon != null)
+                    trayIcon.Visible = true;
+                SyncTrayIconPreference();
+            }
+
+            var errors = new List<string>();
+            bool scanned = false;
+            try
+            {
+                var snapshot = await Task.Run(visibilityScanner);
+                if (IsDisposed || closing)
+                    return;
+                entries = snapshot.Where(x => x.Pid != Environment.ProcessId).ToList();
+                scanned = true;
+            }
+            catch (Exception ex)
+            {
+                errors.Add(L.T("refreshFailedPrefix") + ex.Message);
+            }
+
+            try
+            {
+                if (hideMatches && scanned)
                 {
-                    await controller.ChangeManyAsync(entries.Where(x => x.State == 1), false);
-                    RestoreLiveSystemIcons();
+                    controller.ResetManualVisibility();
+                    await controller.ApplyAsync(entries);
+                }
+                else if (!hideMatches)
+                {
+                    // 发现列表可能没有返回已隐藏的图标。恢复日志必须单独纳入，
+                    // 读取状态失败的条目才不会被误报为已恢复。
+                    var hidden = scanned ? entries.Where(x => x.State == 1) : Enumerable.Empty<TrayEntry>();
+                    await controller.ChangeManyAsync(hidden.Concat(controller.Saved.Recovery), false);
                 }
             }
-            finally { UpdateEntryStates(); }
-            UpdateStatus();
+            catch (Exception ex)
+            {
+                errors.Add(ex.Message);
+            }
+
+            // “显示所有”包含两个独立操作。某个普通图标失败时也要尝试系统图标。
+            if (!hideMatches && !closing && !IsDisposed)
+            {
+                try
+                {
+                    await RestoreLiveSystemIconsAsync();
+                }
+                catch (Exception ex)
+                {
+                    errors.Add(ex.Message);
+                }
+            }
+            if (errors.Count > 0)
+                throw new IOException(string.Join(Environment.NewLine, errors));
         }
-        catch (Exception ex) { lastStatus = L.T("operationIncomplete") + ": " + ex.Message; }
-        finally { CompleteOperation(); UpdateTimer(); }
+        catch (Exception ex)
+        {
+            retryShowAll = !hideMatches;
+            shortcutError = L.T("operationIncomplete") + " · " + ex.Message;
+        }
+        finally
+        {
+            UpdateEntryStatesCore(false, showAll: !hideMatches);
+            UpdateTimer();
+            CompleteOperation();
+        }
     }
     void ApplyTheme()
     {
@@ -57,7 +138,7 @@ internal sealed partial class MainForm
         if (webStartupCover != null) { webStartupCover.BackColor = UiTheme.Canvas; webStartupCover.Invalidate(); }
         if (webTrayPanel != null) UiTheme.Apply(webTrayPanel);
         if (webTrayView != null) webTrayView.DefaultBackgroundColor = UiTheme.Canvas;
-        PublishWebState(force: true); PublishTrayState(force: true);
+        PublishWebState();
     }
     void OnSystemThemeChanged(object sender, Microsoft.Win32.UserPreferenceChangedEventArgs e)
     {

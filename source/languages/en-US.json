@@ -66,6 +66,7 @@
     "fileVersion": "File version",
     "fileVersionInformation": "File version information",
     "none": "None",
+    "iconStateUnavailable": "The icon state for {0} is unavailable. Please try again later.",
     "iconRestoreFailedMessage": "Unable to restore {0}.",
     "cannotRead": "Cannot read",
     "iconHideFailedMessage": "Unable to hide {0} (ID={1}, GUID={2}). Windows did not confirm the hidden state.",

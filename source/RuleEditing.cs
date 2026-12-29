@@ -7,7 +7,7 @@ internal sealed record RuleReference(string Path, IconRule? Icon = null)
     internal string Key => Controller.NormalizePath(Path) + "|" + (Icon?.Label ?? "program");
 }
 
-internal sealed record RuleSnapshot(List<string> Paths, List<IconRule> Icons, string[] ManualPaths, TrayEntry[] ManualIcons);
+internal sealed record RuleSnapshot(List<string> Paths, List<IconRule> Icons, ManualVisibility Manual);
 
 internal sealed class RuleSavedException(RuleReference rule, Exception error) : Exception(error.Message, error)
 {
@@ -20,16 +20,16 @@ internal static class RuleEditing
         .Concat(controller.Saved.HiddenIcons.Select(i => new RuleReference(i.Path, i))).ToList();
     internal static RuleSnapshot Capture(Controller controller)
     {
-        var manual = controller.CaptureManualVisibility();
-        return new(controller.Saved.HiddenPaths.ToList(), controller.Saved.HiddenIcons.ToList(), manual.Paths, manual.Icons);
+        return new(controller.Saved.HiddenPaths.ToList(), controller.Saved.HiddenIcons.ToList(), controller.CaptureManualVisibility());
     }
-    internal static void Commit(Controller controller, RuleSnapshot next, bool restoreManual = false)
+    internal static void Commit(Controller controller, RuleSnapshot next, ManualVisibility? undoFrom = null)
     {
         var before = Capture(controller);
         controller.Saved.HiddenPaths = next.Paths.ToList(); controller.Saved.HiddenIcons = next.Icons.ToList();
         try { controller.Save(); }
         catch { controller.Saved.HiddenPaths = before.Paths; controller.Saved.HiddenIcons = before.Icons; throw; }
-        if (restoreManual) controller.RestoreManualVisibility(next.ManualPaths, next.ManualIcons);
+        if (undoFrom != null)
+            controller.UndoManualChanges(next.Manual, undoFrom);
     }
     internal static RuleReference Save(Controller controller, RuleReference? original, TrayEntry? target, bool program,
         IEnumerable<TrayEntry> entries)

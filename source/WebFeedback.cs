@@ -4,11 +4,10 @@ namespace TrayPilot;
 
 internal sealed partial class MainForm
 {
-    sealed record VisibilityTarget(TrayEntry Entry, int Before, bool Hidden);
+    sealed record VisibilityTarget(TrayEntry Entry, int Before, bool Hidden, bool WasIndividual);
     sealed record VisibilityFailure(VisibilityTarget Target, string Error);
     readonly List<VisibilityTarget> webVisibilityUndo = new();
     readonly List<VisibilityFailure> webVisibilityFailures = new();
-    (string[] Paths, TrayEntry[] Icons) webVisibilityManualBefore;
     string? webVisibilitySignature;
     long webVisibilitySerial;
     int webVisibilityTotal, webVisibilityCompleted;
@@ -21,76 +20,178 @@ internal sealed partial class MainForm
     internal Func<TrayEntry, Task>? WebTerminateForDiagnostics;
     internal Action? WebExitForDiagnostics;
 
-    string VisibilitySignature() => JsonSerializer.Serialize(new { rules = WebRuleSignature(), manual = controller.CaptureManualVisibility() }, new JsonSerializerOptions { IncludeFields = true });
-    bool CanUndoWebVisibility()
-    {
-        if (webVisibilityUndo.Count == 0) return false;
-        if (webVisibilityPhase == "working") return false;
-        var processes = new Dictionary<uint, (string Path, long Start)>();
-        bool statesMatch = WebVisibilityChangeForDiagnostics != null || webVisibilityUndo.All(x => Scanner.SameOwner(x.Entry, processes) && Native.State(x.Entry) == (x.Hidden ? 1 : 0));
-        if (statesMatch && webVisibilitySignature == VisibilitySignature()) return true;
-        webVisibilityUndo.Clear(); return false;
-    }
-    object WebVisibilityState() => new { serial = webVisibilitySerial, phase = webVisibilityPhase, total = webVisibilityTotal,
-        completed = webVisibilityCompleted, failed = webVisibilityFailures.Select(f => new { id = f.Target.Entry.Key, name = f.Target.Entry.Name, error = f.Error }),
-        canRetry = webVisibilityPhase == "failed" && webVisibilityFailures.Count != 0, canUndo = CanUndoWebVisibility() };
+    bool VisibilityUndoAvailable => webVisibilityUndo.Count != 0 && webVisibilityPhase != "working";
 
-    async Task<object> RunWebVisibilityAsync(List<TrayEntry> entriesToChange, bool hidden, bool retry = false, bool undo = false)
+    // 刷新时复用已经验证的扫描结果。点击撤销时再读一次系统状态，防止操作过期目标。
+    void ValidateVisibilityUndo(IReadOnlyDictionary<string, TrayEntry>? snapshot = null)
     {
-        if (WebReadOnlyPreview) throw new InvalidOperationException("Read-only preview.");
-        if (busy || webSettingsSaving) throw new IOException(L.T("ruleOperationBusy"));
-        EnsureUiContext(); busy = webForegroundOperation = true; timer.Stop();
-        List<VisibilityTarget> targets;
-        if (undo)
+        if (!VisibilityUndoAvailable)
+            return;
+        bool Matches(VisibilityTarget target)
         {
-            if (!CanUndoWebVisibility()) { busy = webForegroundOperation = false; throw new IOException(L.T("operationIncomplete")); }
-            targets = webVisibilityUndo.Select(x => x with { Hidden = x.Before == 1 }).ToList();
+            if (WebVisibilityChangeForDiagnostics != null)
+                return true;
+            int expected = target.Hidden ? 1 : 0;
+            if (snapshot != null)
+                return snapshot.TryGetValue(target.Entry.Key, out var live) &&
+                    Controller.SameInstance(live, target.Entry) && live.State == expected;
+            return controller.Tray.Owner(target.Entry) == TrayOwner.Current &&
+                controller.Tray.State(target.Entry) == expected;
         }
-        else if (retry) { targets = webVisibilityFailures.Select(f => f.Target).ToList(); undo = webVisibilityRetryUndo; }
-        else
+        if (webVisibilitySignature != WebRuleSignature() || !webVisibilityUndo.All(Matches))
+            webVisibilityUndo.Clear();
+    }
+
+    object WebVisibilityState() => new
+    {
+        serial = webVisibilitySerial,
+        phase = webVisibilityPhase,
+        total = webVisibilityTotal,
+        completed = webVisibilityCompleted,
+        failed = webVisibilityFailures.Select(f => new { id = f.Target.Entry.Key, name = f.Target.Entry.Name, error = f.Error }),
+        canRetry = webVisibilityPhase == "failed" && webVisibilityFailures.Count != 0,
+        canUndo = VisibilityUndoAvailable,
+        restoredCount = controller.RestoredIcons.Count
+    };
+
+    void PublishVisibilityProgress(int processed)
+    {
+        if (closing || IsDisposed)
+            return;
+        var message = JsonSerializer.Serialize(new { type = "visibilityProgress", serial = webVisibilitySerial, processed });
+        if (webReady)
+            webInterface?.CoreWebView2?.PostWebMessageAsJson(message);
+        if (webTrayReady)
+            webTrayView?.CoreWebView2?.PostWebMessageAsJson(message);
+    }
+
+    async Task ApplyVisibilityBatchAsync(List<IconChange> changes)
+    {
+        if (WebVisibilityChangeForDiagnostics != null)
         {
-            webVisibilityUndo.Clear(); webVisibilityManualBefore = controller.CaptureManualVisibility();
-            targets = entriesToChange.DistinctBy(e => e.Key).Select(e => new VisibilityTarget(e, WebVisibilityChangeForDiagnostics == null ? Native.State(e) : e.State, hidden)).ToList();
-        }
-        webVisibilityRetryUndo = undo;
-        webVisibilityFailures.Clear(); webVisibilitySerial++; webVisibilityTotal = targets.Count; webVisibilityCompleted = 0; webVisibilityPhase = "working"; PublishWebState(force: true);
-        try
-        {
-            foreach (var target in targets)
+            foreach (var change in changes)
             {
-                var manual = controller.CaptureManualVisibility();
+                change.Before = change.Entry.State;
                 try
                 {
-                    if (WebVisibilityChangeForDiagnostics == null && (!Scanner.SameOwner(target.Entry) || Native.State(target.Entry) is not (0 or 1)))
-                        throw new IOException(L.T("processUnavailableMessage"));
-                    controller.SetManualVisibility(target.Entry, target.Hidden);
-                    if (WebVisibilityChangeForDiagnostics != null) await WebVisibilityChangeForDiagnostics(target.Entry, target.Hidden);
-                    else await controller.ChangeManyAsync(new[] { target.Entry }, target.Hidden);
-                    int after = WebVisibilityChangeForDiagnostics == null ? Native.State(target.Entry) : target.Hidden ? 1 : 0;
-                    if (after != (target.Hidden ? 1 : 0)) throw new IOException(L.T("iconUnavailableMessage"));
-                    // A restore which changed the shell but failed to save its journal remains retryable.
-                    if (!target.Hidden && controller.Saved.Recovery.Any(e => e.Key == target.Entry.Key)) throw new IOException(L.T("recoveryRecordsRetainedMessage"));
-                    webVisibilityCompleted++;
-                    if (!undo && !webVisibilityUndo.Any(x => x.Entry.Key == target.Entry.Key)) webVisibilityUndo.Add(target);
-                    if (undo) webVisibilityUndo.RemoveAll(x => x.Entry.Key == target.Entry.Key);
-                    entries = entries.Select(e => e.Key == target.Entry.Key ? e with { State = after } : e).ToList();
+                    await WebVisibilityChangeForDiagnostics(change.Entry, change.Hidden);
                 }
                 catch (Exception ex)
                 {
-                    controller.RestoreManualVisibility(manual.Paths, manual.Icons);
-                    webVisibilityFailures.Add(new(target, ex.Message));
-                    if (WebVisibilityChangeForDiagnostics == null)
-                        entries = entries.Select(e => e.Key == target.Entry.Key ? e with { State = Native.State(e) } : e).Where(e => e.State is 0 or 1).ToList();
+                    change.Error = ex.Message;
                 }
-                PublishWebState(force: true);
             }
-            if (undo && webVisibilityFailures.Count == 0)
-            { controller.RestoreManualVisibility(webVisibilityManualBefore.Paths, webVisibilityManualBefore.Icons); webVisibilityUndo.Clear(); }
-            webVisibilityPhase = webVisibilityFailures.Count == 0 ? undo ? "undone" : "done" : "failed";
-            webVisibilitySignature = VisibilitySignature(); RenderList(); UpdateStatus();
+            return;
+        }
+
+        long lastProgress = Environment.TickCount64;
+        await controller.ChangeBatchAsync(changes, requireLive: true, progress: processed =>
+        {
+            long now = Environment.TickCount64;
+            if (processed < changes.Count && now - lastProgress >= 100)
+            {
+                lastProgress = now;
+                PublishVisibilityProgress(processed);
+            }
+        });
+    }
+
+    async Task<object> RunWebVisibilityAsync(List<TrayEntry> entriesToChange, bool hidden, bool retry = false, bool undo = false)
+    {
+        if (WebReadOnlyPreview)
+            throw new InvalidOperationException("Read-only preview.");
+        if (busy || webSettingsSaving)
+            throw new IOException(L.T("ruleOperationBusy"));
+        EnsureUiContext();
+        List<VisibilityTarget> targets;
+        if (undo)
+        {
+            ValidateVisibilityUndo();
+            if (!VisibilityUndoAvailable)
+                throw new IOException(L.T("operationIncomplete"));
+            targets = webVisibilityUndo.Select(x => x with { Hidden = x.Before == 1 }).ToList();
+        }
+        else if (retry)
+        {
+            targets = webVisibilityFailures.Select(f => f.Target).ToList();
+            undo = webVisibilityRetryUndo;
+        }
+        else
+        {
+            webVisibilityUndo.Clear();
+            targets = entriesToChange.DistinctBy(e => e.Key)
+                .Select(e => new VisibilityTarget(e, -1, hidden, controller.HasIndividualException(e))).ToList();
+        }
+
+        busy = webForegroundOperation = true;
+        try
+        {
+            timer.Stop();
+            webVisibilityRetryUndo = undo;
+            webVisibilityFailures.Clear();
+            webVisibilitySerial++;
+            webVisibilityTotal = targets.Count;
+            webVisibilityCompleted = 0;
+            webVisibilityPhase = "working";
+            PublishWebState();
+            // 隐藏的图标可能只靠恢复记录出现在页面上。先保留这份列表，避免恢复后
+            // 删除日志的同时丢失刚显示的图标，导致随后的撤销找不到目标。
+            WebEntries();
+            var next = new Dictionary<string, TrayEntry>(liveById);
+            var changes = targets.Select(t => new IconChange(t.Entry, t.Hidden)).ToList();
+            await ApplyVisibilityBatchAsync(changes);
+            var states = new Dictionary<string, TrayEntry>();
+            var history = webVisibilityUndo.ToDictionary(t => t.Entry.Key);
+            for (int i = 0; i < changes.Count; i++)
+            {
+                var change = changes[i];
+                var entry = change.Entry;
+                var target = targets[i];
+                if (target.Before < 0)
+                    target = target with { Before = change.Before };
+                if (change.Error != null)
+                {
+                    webVisibilityFailures.Add(new(target, change.Error));
+                    if (change.Observed is 0 or 1)
+                        states[entry.Key] = entry with { State = change.Observed.Value };
+                    continue;
+                }
+
+                webVisibilityCompleted++;
+                states[entry.Key] = entry with { State = change.Hidden ? 1 : 0 };
+                if (undo)
+                {
+                    // 只撤销成功项自己的例外。失败项可单独重试，期间其他操作的例外不受影响。
+                    controller.RestoreIndividualException(entry, target.WasIndividual);
+                    history.Remove(entry.Key);
+                }
+                else
+                {
+                    controller.SetManualVisibility(entry, change.Hidden);
+                    history.TryAdd(entry.Key, target);
+                }
+            }
+            webVisibilityUndo.Clear();
+            webVisibilityUndo.AddRange(history.Values);
+            foreach (var (key, changed) in states)
+            {
+                if (!next.TryGetValue(key, out var current))
+                    next[key] = changed;
+                else if (Controller.SameInstance(current, changed))
+                    next[key] = current with { State = changed.State };
+            }
+            entries = next.Values.ToList();
+            UpdateManualSnapshot(states);
+            webVisibilityPhase = webVisibilityFailures.Count != 0 ? "failed" : undo ? "undone" : "done";
+            webVisibilitySignature = WebRuleSignature();
             return WebVisibilityState();
         }
-        finally { webForegroundOperation = false; CompleteOperation(); UpdateTimer(); PublishWebState(force: true); }
+        finally
+        {
+            webForegroundOperation = false;
+            UpdateTimer();
+            CompleteOperation();
+        }
     }
 
     async Task<object?> ExecuteWebFeedbackCommand(string action, JsonElement root)
@@ -109,6 +210,17 @@ internal sealed partial class MainForm
         }
         if (WebReadOnlyPreview) throw new InvalidOperationException("Read-only preview.");
         if (webSettingsSaving) throw new IOException(L.T("ruleOperationBusy"));
+        if (action == "rehide")
+        {
+            // 两个界面共用实时目标，搜索、分页或关闭自动刷新都不改变操作范围。
+            WebEntries();
+            var restored = controller.RestoredIcons
+                .Select(entry => liveById.GetValueOrDefault(entry.Key, entry))
+                .Where(controller.IsRestored).ToList();
+            if (restored.Count == 0)
+                throw new IOException(L.T("iconUnavailableMessage"));
+            return await RunWebVisibilityAsync(restored, true);
+        }
         if (action == "visibilityUndo") return await RunWebVisibilityAsync(new(), false, undo: true);
         if (action == "visibilityRetry")
         {
@@ -122,18 +234,24 @@ internal sealed partial class MainForm
         }
         else if (action == "trayStartup")
         {
-            if (WebSettingsDirty) throw new IOException(L.Current == "en-US" ? "Save or discard your settings draft first." : "请先保存或放弃设置页的更改。");
+            if (WebSettingsDirty) throw new IOException(L.UseEnglish ? "Save or discard your settings draft first." : "请先保存或放弃设置页的更改。");
             bool value = root.GetProperty("value").GetBoolean();
             EnsureUiContext(); busy = webForegroundOperation = true; PublishWebState(force: true);
-            try { await Task.Run(() => startup.SetEnabled(value)); CacheStartup(value); }
+            try
+            {
+                await Task.Run(() => startup.SetEnabled(value));
+                TrayStartupSaved(value);
+            }
             finally { webForegroundOperation = false; CompleteOperation(); }
         }
         else if (action == "traySelf")
         {
-            if (WebSettingsDirty) throw new IOException(L.Current == "en-US" ? "Save or discard your settings draft first." : "请先保存或放弃设置页的更改。");
+            if (WebSettingsDirty) throw new IOException(L.UseEnglish ? "Save or discard your settings draft first." : "请先保存或放弃设置页的更改。");
             bool before = controller.Saved.ShowTrayIcon; controller.Saved.ShowTrayIcon = root.GetProperty("value").GetBoolean();
             try { controller.Save(); } catch { controller.Saved.ShowTrayIcon = before; throw; }
-            if (trayIcon != null) trayIcon.Visible = controller.Saved.ShowTrayIcon;
+            SyncTrayIconPreference();
+            if (trayIcon != null)
+                trayIcon.Visible = controller.Saved.ShowTrayIcon;
         }
         else if (action == "terminate")
         {
@@ -145,8 +263,10 @@ internal sealed partial class MainForm
             {
                 if (WebTerminateForDiagnostics != null) await WebTerminateForDiagnostics(target.Entry); else await ProgramActions.EndAsync(target.Entry);
                 controller.Saved.Recovery.RemoveAll(e => e.Pid == target.Entry.Pid && e.Started == target.Entry.Started);
-                entries.RemoveAll(e => e.Pid == target.Entry.Pid && e.Started == target.Entry.Started);
-                webVisibilityUndo.Clear(); RenderList();
+                bool StillRunning(TrayEntry entry) => entry.Pid != target.Entry.Pid || entry.Started != target.Entry.Started;
+                entries = entries.Where(StillRunning).ToList();
+                manualSnapshot = manualSnapshot?.Where(StillRunning).ToList();
+                webVisibilityUndo.Clear();
                 try { controller.Save(); }
                 catch (Exception ex) { return new { ended = true, persistenceError = ex.Message }; }
             }
@@ -166,7 +286,7 @@ internal sealed partial class MainForm
 
     object PrepareWebExit()
     {
-        if (WebSettingsDirty) throw new IOException(L.Current == "en-US" ? "Save or discard your settings draft first." : "请先保存或放弃设置页的更改。");
+        if (WebSettingsDirty) throw new IOException(L.UseEnglish ? "Save or discard your settings draft first." : "请先保存或放弃设置页的更改。");
         webExitToken = Guid.NewGuid().ToString("N");
         return new { token = webExitToken, restore = controller.Saved.RestoreIconsOnExit, ordinary = controller.Saved.Recovery.Count, system = controller.Saved.HiddenSystemIcons != 0 };
     }

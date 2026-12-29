@@ -45,19 +45,54 @@ internal static class Scanner
         return value;
     }
     internal static bool SameOwner(TrayEntry entry, Dictionary<uint, (string Path, long Start)>? processes = null)
+        => CheckOwner(entry, processes) == TrayOwner.Current;
+
+    internal static TrayOwner CheckOwner(TrayEntry entry, Dictionary<uint, (string Path, long Start)>? processes = null)
     {
         uint pid = entry.Pid;
+        if (pid == 0)
+            return TrayOwner.Gone;
+        if (pid > int.MaxValue)
+            return TrayOwner.Unknown;
+
         if (entry.Guid == Guid.Empty)
         {
-            if (!Native.IsWindow((nint)entry.Window)) return false;
+            if (!Native.IsWindow((nint)entry.Window))
+                return TrayOwner.Gone;
             Native.GetWindowThreadProcessId((nint)entry.Window, out pid);
+            if (pid == 0)
+                return TrayOwner.Unknown;
+            if (pid != entry.Pid)
+                return TrayOwner.Gone;
         }
-        if (pid != entry.Pid) return false;
-        if (processes == null)
-            return entry.Started > 0 && string.Equals(Native.ProcessPath(pid), entry.Path, StringComparison.OrdinalIgnoreCase) && Native.ProcessStarted(pid) == entry.Started;
-        if (!processes.TryGetValue(pid, out var info))
-            processes[pid] = info = (Native.ProcessPath(pid), Native.ProcessStarted(pid));
-        return entry.Started > 0 && info.Start == entry.Started && string.Equals(info.Path, entry.Path, StringComparison.OrdinalIgnoreCase);
+
+        if (processes == null || !processes.TryGetValue(pid, out var info))
+        {
+            info = (Native.ProcessPath(pid), Native.ProcessStarted(pid));
+            if (processes != null)
+                processes[pid] = info;
+        }
+        if (entry.Started > 0 && info.Start > 0 && info.Start != entry.Started)
+            return TrayOwner.Gone;
+        if (info.Path.Length > 0 && !Controller.SamePath(info.Path, entry.Path))
+            return TrayOwner.Gone;
+        if (info.Start > 0 && info.Path.Length > 0)
+            return entry.Started > 0 ? TrayOwner.Current : TrayOwner.Unknown;
+
+        // 进程存在但无权查询时不能丢弃恢复记录，也不能执行修改。
+        try
+        {
+            using var process = Process.GetProcessById(checked((int)pid));
+            return process.HasExited ? TrayOwner.Gone : TrayOwner.Unknown;
+        }
+        catch (ArgumentException)
+        {
+            return TrayOwner.Gone;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or OverflowException)
+        {
+            return TrayOwner.Unknown;
+        }
     }
     internal static List<TrayEntry> Scan()
     {

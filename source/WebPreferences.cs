@@ -5,6 +5,8 @@ namespace TrayPilot;
 internal sealed partial class MainForm
 {
     SettingsPreferences? webSettingsBaseline, webSettingsDraft;
+    sealed record WebLanguage(string code, string name);
+    WebLanguage[] webLanguages = [];
     long webSettingsVersion;
     bool webSettingsSaving, webStartupLoading;
     string webSettingsError = "", webStartupError = "";
@@ -33,7 +35,13 @@ internal sealed partial class MainForm
         try
         {
             await Task.Yield();
-            SettingsTransaction.Save(controller, draft, changeStartup, startup, () => { RegisterShortcuts(); return !hotkeyWarning; });
+            SettingsTransaction.Save(controller, draft, changeStartup, startup, () =>
+            {
+                RegisterShortcuts();
+                if (HotkeyRegistrationError is string error)
+                    throw new IOException(error);
+                return true;
+            });
             if (trayIcon != null) trayIcon.Visible = controller.Saved.ShowTrayIcon;
             if (draft.Startup.HasValue) CacheStartup(draft.Startup.Value);
         }
@@ -44,17 +52,31 @@ internal sealed partial class MainForm
     {
         language = value.Language, theme = value.Theme, closeToTray = value.CloseToTray, showTrayIcon = value.ShowTrayIcon,
         restoreOnExit = value.RestoreOnExit, startup = value.Startup,
-        hotkeys = value.Hotkeys.Select(h => new { enabled = h.Enabled, keys = (int)h.Keys, text = new KeysConverter().ConvertToString(h.Keys) ?? h.Keys.ToString() })
+        hotkeys = value.Hotkeys.Select(h => new { enabled = h.Enabled, keys = (int)h.Keys, text = new KeysConverter().ConvertToString(h.Keys) ?? h.Keys.ToString() }).ToArray()
     };
 
-    object? WebSettingsState() => webSettingsDraft == null || webSettingsBaseline == null ? null : new
+    sealed record PreferenceState(SettingsPreferences Baseline, SettingsPreferences Draft, long Version,
+        bool Saving, bool Loading, string Error, string StartupError, WebLanguage[] Languages);
+    PreferenceState? cachedPreferences;
+    object? cachedSettingsData;
+
+    object? WebSettingsState()
     {
-        baseline = WebPreferenceValue(webSettingsBaseline), draft = WebPreferenceValue(webSettingsDraft), version = webSettingsVersion,
-        dirty = WebSettingsDirty, saving = webSettingsSaving, error = webSettingsError,
-        startupLoading = webStartupLoading, startupError = webStartupError,
-        invalid = webSettingsDraft.InvalidHotkeys,
-        languages = L.Packs().Select(p => new { code = p.Key, name = p.Value.Name })
-    };
+        if (webSettingsDraft == null || webSettingsBaseline == null)
+            return null;
+        var current = new PreferenceState(webSettingsBaseline, webSettingsDraft, webSettingsVersion,
+            webSettingsSaving, webStartupLoading, webSettingsError, webStartupError, webLanguages);
+        if (current == cachedPreferences)
+            return cachedSettingsData;
+        cachedPreferences = current;
+        return cachedSettingsData = new
+        {
+            baseline = WebPreferenceValue(webSettingsBaseline), draft = WebPreferenceValue(webSettingsDraft),
+            version = webSettingsVersion, dirty = WebSettingsDirty, saving = webSettingsSaving,
+            error = webSettingsError, startupLoading = webStartupLoading, startupError = webStartupError,
+            invalid = webSettingsDraft.InvalidHotkeys, languages = webLanguages
+        };
+    }
 
     object WebAboutState() => new
     {
@@ -69,12 +91,45 @@ internal sealed partial class MainForm
     void StartWebSettingsPage()
     {
         if (webSettingsSaving) return;
+        webLanguages = L.Packs().Select(p => new WebLanguage(p.Key, p.Value.Name)).ToArray();
         if (!WebSettingsDirty)
         {
-            webSettingsBaseline = webSettingsDraft = SettingsPreferences.Read(controller.Saved, cachedStartup);
+            string language = webLanguages.Any(p => p.code == L.Current) ? L.Current : L.FallbackLanguage;
+            webSettingsBaseline = webSettingsDraft = SettingsPreferences.Read(controller.Saved, cachedStartup) with { Language = language };
             webSettingsVersion++; webSettingsError = "";
         }
         if (!webStartupLoading) _ = ReadWebStartupAsync();
+    }
+
+    // 托盘面板和全局快捷键可以绕过设置页修改已保存的值。
+    // 只同步原先没有改过的字段，保留草稿中的其他编辑和版本号。
+    void SyncTrayIconPreference()
+    {
+        if (webSettingsBaseline == null || webSettingsDraft == null)
+            return;
+        bool visible = controller.Saved.ShowTrayIcon;
+        if (webSettingsDraft.ShowTrayIcon == webSettingsBaseline.ShowTrayIcon)
+            webSettingsDraft = webSettingsDraft with { ShowTrayIcon = visible };
+        webSettingsBaseline = webSettingsBaseline with { ShowTrayIcon = visible };
+    }
+
+    void SyncStartupPreference(bool? enabled)
+    {
+        if (webSettingsBaseline == null || webSettingsDraft == null)
+            return;
+        if (enabled == null || webSettingsDraft.Startup == webSettingsBaseline.Startup)
+            webSettingsDraft = webSettingsDraft with { Startup = enabled };
+        webSettingsBaseline = webSettingsBaseline with { Startup = enabled };
+    }
+
+    void TrayStartupSaved(bool enabled)
+    {
+        // 使保存前发出的查询失效，晚到的旧值不能覆盖这次修改。
+        webStartupGeneration++;
+        webStartupLoading = false;
+        webStartupError = "";
+        SyncStartupPreference(enabled);
+        CacheStartup(enabled);
     }
 
     async Task ReadWebStartupAsync()
@@ -85,17 +140,15 @@ internal sealed partial class MainForm
         {
             bool enabled = WebStartupReadForDiagnostics != null ? await WebStartupReadForDiagnostics() : await Task.Run(() => startup.Enabled);
             if (closing || IsDisposed || generation != webStartupGeneration) return;
+            SyncStartupPreference(enabled);
             CacheStartup(enabled);
-            bool unchanged = webSettingsDraft?.Startup == webSettingsBaseline?.Startup;
-            if (webSettingsBaseline != null) webSettingsBaseline = webSettingsBaseline with { Startup = enabled };
-            if (unchanged && webSettingsDraft != null) webSettingsDraft = webSettingsDraft with { Startup = enabled };
         }
         catch (Exception ex)
         {
             if (closing || IsDisposed || generation != webStartupGeneration) return;
-            webStartupError = ex.Message; CacheStartup(null, ex.Message);
-            if (webSettingsBaseline != null) webSettingsBaseline = webSettingsBaseline with { Startup = null };
-            if (webSettingsDraft != null) webSettingsDraft = webSettingsDraft with { Startup = null };
+            webStartupError = ex.Message;
+            SyncStartupPreference(null);
+            CacheStartup(null, ex.Message);
         }
         finally
         {
@@ -103,11 +156,12 @@ internal sealed partial class MainForm
         }
     }
 
-    SettingsPreferences ParseWebPreferences(JsonElement value)
+    SettingsPreferences ParseWebPreferences(JsonElement message)
     {
+        var value = message.GetProperty("value");
         string language = value.GetProperty("language").GetString() ?? "";
         string theme = value.GetProperty("theme").GetString() ?? "";
-        if (!L.Packs().Any(p => p.Key == language) || theme is not ("light" or "dark" or "system")) throw new InvalidDataException("Unknown preference value.");
+        if (!webLanguages.Any(p => p.code == language) || theme is not ("light" or "dark" or "system")) throw new InvalidDataException("Unknown preference value.");
         var hotkeys = value.GetProperty("hotkeys");
         if (hotkeys.ValueKind != JsonValueKind.Array || hotkeys.GetArrayLength() != 3) throw new InvalidDataException("Invalid shortcut count.");
         var keys = hotkeys.EnumerateArray().Select(h =>
@@ -119,9 +173,20 @@ internal sealed partial class MainForm
         }).ToArray();
         var startupValue = value.GetProperty("startup");
         bool? enabled = startupValue.ValueKind == JsonValueKind.Null ? null : startupValue.GetBoolean();
+        bool showTrayIcon = value.GetProperty("showTrayIcon").GetBoolean();
+        // 页面可能在收到托盘更新之前已经提交编辑。按提交时的基线合并未编辑项。
+        if (webSettingsBaseline != null && message.TryGetProperty("baseline", out var baseline))
+        {
+            if (baseline.GetProperty("showTrayIcon").GetBoolean() == showTrayIcon)
+                showTrayIcon = webSettingsBaseline.ShowTrayIcon;
+            var originalStartup = baseline.GetProperty("startup");
+            bool? previous = originalStartup.ValueKind == JsonValueKind.Null ? null : originalStartup.GetBoolean();
+            if (previous == enabled)
+                enabled = webSettingsBaseline.Startup;
+        }
         if (webSettingsBaseline?.Startup == null && enabled.HasValue) throw new IOException(L.T("settingsStartupUnavailable"));
         if (webSettingsBaseline?.Startup != null && !enabled.HasValue) enabled = webSettingsBaseline.Startup;
-        return new(language, theme, value.GetProperty("closeToTray").GetBoolean(), value.GetProperty("showTrayIcon").GetBoolean(),
+        return new(language, theme, value.GetProperty("closeToTray").GetBoolean(), showTrayIcon,
             value.GetProperty("restoreOnExit").GetBoolean(), enabled, keys[0].Enabled, keys[0].Key, keys[1].Enabled, keys[1].Key, keys[2].Enabled, keys[2].Key);
     }
 
@@ -147,7 +212,7 @@ internal sealed partial class MainForm
             if (action == "settingsStartupRetry") { if (!webStartupLoading) await ReadWebStartupAsync(); return null; }
             if (action == "settingsCancel") { CancelWebSettingsChanges(); return null; }
             if (action is not ("settingsDraft" or "settingsSave")) throw new InvalidDataException("Unknown settings action.");
-            var submitted = ParseWebPreferences(root.GetProperty("value"));
+            var submitted = ParseWebPreferences(root);
             long version = root.GetProperty("version").GetInt64();
             if (version < 0 || version > 1_000_000_000) throw new InvalidDataException("Invalid draft version.");
             if (version < webSettingsVersion) { if (action == "settingsSave") throw new IOException(L.T("settingsUnsaved")); return null; }

@@ -17,7 +17,7 @@ internal sealed partial class MainForm
         SetWebPageVisibility(true, page);
         if (page == "settings") StartWebSettingsPage();
         if (page == "system") StartWebSystemPage();
-        PublishWebState(force: true);
+        PublishWebState();
         if (initialized && !ListVisible) OpenMainWindow();
         webInterface?.Focus(); UpdateTimer();
     }

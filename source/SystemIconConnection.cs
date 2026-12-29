@@ -59,13 +59,26 @@ internal sealed partial class MainForm
             }
         }
     }
-    void RestoreLiveSystemIcons()
+    async Task RestoreLiveSystemIconsAsync()
     {
-        controller.SetHiddenSystemIcons(0);
+        if (systemIconsRequested == 0 && controller.Saved.HiddenSystemIcons == 0)
+            return;
+        // 已连接时复用系统图标页的确认与回滚流程。尚未建立会话时，
+        // 清除已保存的隐藏选择，保留两项语言控件原有的强制显示偏好。
+        if (WebSystemChangeForDiagnostics != null)
+        {
+            await WebSystemChangeForDiagnostics(0, systemIconsRequested, systemIconsForcedShown);
+        }
+        else if (systemIconSession is { IsDisposed: false })
+        {
+            await ChangeSystemIconsPageAsync(0, systemIconsRequested, systemIconsForcedShown);
+        }
+        else
+        {
+            controller.SetHiddenSystemIcons(0);
+        }
         systemIconsRequested = 0;
         systemBindings.Reset();
-        systemIconSession?.Set(0, forcedShown: systemIconsForcedShown);
-        _ = ReleaseUnusedSystemIcons();
     }
     async Task ReleaseUnusedSystemIcons()
     {

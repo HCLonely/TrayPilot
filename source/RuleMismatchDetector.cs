@@ -14,15 +14,27 @@ internal sealed class RuleMismatchDetector
     {
         internal readonly HashSet<string> OtherIcons = new(rule.OtherIdentities ?? []);
         internal Dictionary<Candidate, Observation> Observations = new();
+        internal HashSet<Candidate> Ready = new();
     }
 
     readonly Dictionary<IconRule, History> histories = new(ReferenceEqualityComparer.Instance);
     long lastScan;
+    internal long Revision { get; private set; }
+
+    void Clear(History history)
+    {
+        history.Observations.Clear();
+        if (history.Ready.Count != 0)
+        {
+            history.Ready.Clear();
+            Revision++;
+        }
+    }
 
     internal void ResetEvidence()
     {
         foreach (var history in histories.Values)
-            history.Observations.Clear();
+            Clear(history);
     }
 
     internal void Reconcile(SavedState saved)
@@ -37,8 +49,9 @@ internal sealed class RuleMismatchDetector
             ResetEvidence();
     }
 
-    internal void Observe(SavedState saved, List<TrayEntry> scanned, long now)
+    internal void Observe(SavedState saved, List<TrayEntry> scanned, long now, ITrayAccess? tray = null)
     {
+        tray ??= WindowsTrayAccess.Instance;
         Reconcile(saved);
         if (saved.RulesPaused || saved.HiddenIcons.Count == 0)
             return;
@@ -54,9 +67,9 @@ internal sealed class RuleMismatchDetector
             var samePath = byPath[Controller.NormalizePath(rule.Path)];
             // 恢复记录只能用于确认旧图标仍然存在，不能作为新图标的证据。
             if (samePath.Any(rule.Matches) || saved.Recovery.Any(e =>
-                rule.Matches(e) && Scanner.SameOwner(e) && Native.State(e) is 0 or 1))
+                rule.Matches(e) && tray.Owner(e) == TrayOwner.Current && tray.State(e) is 0 or 1))
             {
-                history.Observations.Clear();
+                Clear(history);
                 foreach (var entry in samePath)
                     history.OtherIcons.Add(IconRule.From(entry).Label);
                 continue;
@@ -78,12 +91,19 @@ internal sealed class RuleMismatchDetector
                     ? prior with { Count = prior.Count + 1 } : new Observation(now, 1);
             }
             history.Observations = next;
+            // 即使列表内容相同，达到观察时间阈值也需要刷新重新绑定提示。
+            var ready = next.Where(item => item.Value.Count >= MinimumScans && now - item.Value.First >= MinimumDuration)
+                .Select(item => item.Key).ToHashSet();
+            if (!history.Ready.SetEquals(ready))
+            {
+                history.Ready = ready;
+                Revision++;
+            }
         }
     }
 
     internal bool IsCandidate(IconRule rule, TrayEntry entry) =>
-        histories.TryGetValue(rule, out var history) && history.Observations.Count > 0 &&
+        histories.TryGetValue(rule, out var history) && history.Ready.Count > 0 &&
         Controller.SamePath(rule.Path, entry.Path) &&
-        history.Observations.TryGetValue(new(entry.Key, IconRule.From(entry).Label, entry.Pid, entry.Started), out var observation) &&
-        observation.Count >= MinimumScans && lastScan - observation.First >= MinimumDuration;
+        history.Ready.Contains(new(entry.Key, IconRule.From(entry).Label, entry.Pid, entry.Started));
 }

@@ -49,7 +49,7 @@ const ruleWords={
  noResultsHelp:['尝试其他名称或路径，或者清空搜索查看全部规则。','Try another name or path, or clear your search.'],
  ruleSaveFailed:['保存未完成，请检查目标和匹配范围。','Unable to save. Check the target and matching scope.'],listKeyboard:['双击编辑 · Delete 删除选中','Double-click to edit · Delete to remove selected rules'],autoSaved:['规则会自动保存','Rules are saved automatically']
 };
-const rt=k=>(ruleWords[k]||[k,k])[state.language==='en-US'?1:0];
+const rt=k=>(ruleWords[k]||[k,k])[useEnglish()?1:0];
 const ruleCatalog=()=>state.ruleCatalog||[];
 const ruleRank=r=>({mismatch:-1,hidden:0,temporary:1,pending:2,waiting:3,paused:4}[r.state]??3);
 function reviewRuleMismatch(){
@@ -76,7 +76,7 @@ function syncWebPage(){
 function visibleRules(){
  const query=$('#ruleSearch').value.trim().toLocaleLowerCase();
  return ruleCatalog().filter(r=>(ruleMode==='all'||ruleMode===r.scope)&&(r.name+' '+r.path+' '+r.tooltip).toLocaleLowerCase().includes(query))
- .sort((a,b)=>{let order=ruleSortKey==='state'?ruleRank(a)-ruleRank(b):a.name.localeCompare(b.name,state.language);if(!order)order=a.name.localeCompare(b.name,state.language)||a.id.localeCompare(b.id);return ruleDescending?-order:order});
+ .sort((a,b)=>{let order=ruleSortKey==='state'?ruleRank(a)-ruleRank(b):displayLocale().compare(a.name,b.name);if(!order)order=displayLocale().compare(a.name,b.name)||a.id.localeCompare(b.id);return ruleDescending?-order:order});
 }
 function filterRules(value){ruleMode=value;renderRules()}
 function sortRules(value){ruleDescending=ruleSortKey===value?!ruleDescending:false;ruleSortKey=value;renderRules()}
@@ -109,7 +109,7 @@ function patchRuleRow(row,rule){
   const mismatch=rule.state==='mismatch';
   status.classList.toggle('mismatch',mismatch);
   setAttr(status,'title',mismatch?rt('mismatchHelp'):rt(rule.state));
-  setText(row.querySelector('button'),mismatch?rt('rebind'):rt('editScope').split(state.language==='en-US'?' ':'匹配')[0]);
+  setText(row.querySelector('button'),mismatch?rt('rebind'):rt('editScope').split(useEnglish()?' ':'匹配')[0]);
   setAttr(row.querySelector('button'),'aria-label',rt(mismatch?'rebind':'edit')+' '+rule.name);
  }
  row.classList.toggle('selected',rule.id===ruleCurrent);setProperty(row.querySelector('input'),'checked',ruleSelected.has(rule.id));

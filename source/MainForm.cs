@@ -7,8 +7,11 @@ internal sealed partial class MainForm : Form
     readonly System.Windows.Forms.Timer timer = new() { Interval = 2500 };
     List<TrayEntry> entries = new();
     bool autoRefreshEnabled = true;
+    List<TrayEntry>? manualSnapshot;
+    string refreshError = "";
+    string shortcutError = "";
     string lastStatus = "";
-    readonly ScanSession scanSession = new();
+    readonly ScanSession scanSession;
     readonly RuleMismatchDetector ruleMismatches = new();
     readonly bool initialized;
     bool ListVisible => Visible && WindowState != FormWindowState.Minimized;
@@ -24,6 +27,7 @@ internal sealed partial class MainForm : Form
         systemIconsForcedShown = controller.Saved.ForcedShownSystemIcons & SystemIconCatalog.Language & ~systemIconsRequested;
         this.startup = startup ?? new StartupRegistration();
         this.visibilityScanner = visibilityScanner ?? Scanner.Scan;
+        scanSession = new ScanSession(visibilityScanner);
         L.Set(controller.Saved.Language); UiTheme.Set(controller.Saved.Theme);
         Text = L.T("mainWindowTitle"); AutoScaleMode = AutoScaleMode.Dpi; Width = 1380; Height = 920; MinimumSize = new(1020, 740);
         StartPosition = FormStartPosition.CenterScreen; Font = new("Microsoft YaHei UI", 9.5f);
@@ -129,7 +133,7 @@ internal sealed partial class MainForm : Form
                 return;
             entries = scanned.Where(x => x.Pid != Environment.ProcessId).ToList();
             if (scanSession.LastScanWasFull)
-                ruleMismatches.Observe(controller.Saved, entries, Environment.TickCount64);
+                ruleMismatches.Observe(controller.Saved, entries, Environment.TickCount64, controller.Tray);
         }
         catch
         {
@@ -138,46 +142,111 @@ internal sealed partial class MainForm : Form
         }
     }
 
+    // 关闭自动刷新只冻结普通图标页。后台规则、规则编辑器和托盘继续使用实时数据。
+    void SetAutoRefresh(bool enabled)
+    {
+        if (enabled != autoRefreshEnabled)
+        {
+            manualSnapshot = enabled ? null : WebEntries();
+            autoRefreshEnabled = enabled;
+        }
+        UpdateTimer();
+    }
+
+    void UpdateManualSnapshot(IReadOnlyDictionary<string, TrayEntry> changes)
+    {
+        if (manualSnapshot == null || changes.Count == 0)
+            return;
+        manualSnapshot = manualSnapshot.Select(entry =>
+        {
+            if (!changes.TryGetValue(entry.Key, out var changed) || !Controller.SameInstance(entry, changed))
+                return entry;
+            return entry with { State = changed.State };
+        }).Where(e => e.State is 0 or 1).ToList();
+    }
+
     async Task RefreshSnapshotAsync(bool forceFull, bool operationOwned = false)
     {
-        if ((!operationOwned && busy) || closing) return;
+        if ((!operationOwned && busy) || closing)
+            return;
         EnsureUiContext();
         busy = true;
         try
         {
             bool full = forceFull || (ListVisible && (autoRefreshEnabled || WebRulesVisible));
             await ScanEntriesAsync(full);
-            if (closing || IsDisposed) return;
+            if (closing || IsDisposed)
+                return;
             var matches = controller.RuleMatcher();
             var affected = controller.Saved.RulesPaused ? new HashSet<string>() : entries
                 .Where(x => x.State != 1 && matches(x) && !controller.IsTemporarilyShown(x)).Select(x => x.Key).ToHashSet();
-            try { await controller.ApplyAsync(entries, freshSnapshot: true); }
+            try
+            {
+                await controller.ApplyAsync(entries, freshSnapshot: true);
+                refreshError = "";
+            }
             finally
             {
                 if (!closing && !IsDisposed)
                 {
-                    entries = entries.Select(x => affected.Contains(x.Key) ? x with { State = Native.State(x) } : x)
-                        .Where(x => x.State is 0 or 1).ToList();
-                    if (forceFull || autoRefreshEnabled || WebRulesVisible) RenderList();
+                    if (affected.Count > 0)
+                    {
+                        entries = entries.Select(x => affected.Contains(x.Key) ? x with { State = controller.Tray.State(x) } : x)
+                            .Where(x => x.State is 0 or 1).ToList();
+                    }
+                    if (operationOwned && !autoRefreshEnabled)
+                        manualSnapshot = WebEntries();
                 }
             }
-            UpdateStatus();
         }
-        catch (Exception ex) { lastStatus = L.T("refreshFailedPrefix") + ex.Message; }
-        finally { if (!operationOwned) { UpdateTimer(); CompleteOperation(); } }
+        catch (OperationCanceledException) when (closing) { }
+        catch (Exception ex)
+        {
+            refreshError = L.T("refreshFailedPrefix") + ex.Message;
+            if (operationOwned)
+                throw new IOException(refreshError, ex);
+        }
+        finally
+        {
+            if (!operationOwned)
+            {
+                UpdateTimer();
+                CompleteOperation();
+            }
+        }
     }
+
     void UpdateEntryStates() => UpdateEntryStatesCore(true);
-    void UpdateEntryStatesCore(bool render)
+    void UpdateEntryStatesCore(bool render, string? program = null, bool showAll = false)
     {
-        if (closing || IsDisposed) return;
-        entries = entries.Select(x => x with { State = Native.State(x) }).Where(x => x.State is 0 or 1).ToList();
-        if (render) RenderList();
+        if (closing || IsDisposed)
+            return;
+        var changes = new Dictionary<string, TrayEntry>();
+        var updated = new List<TrayEntry>(entries.Count);
+        foreach (var entry in entries)
+        {
+            if (program != null && !Controller.SamePath(entry.Path, program))
+            {
+                updated.Add(entry);
+                continue;
+            }
+            int state = controller.Tray.State(entry);
+            if (state is not (0 or 1))
+                continue;
+            var current = entry with { State = state };
+            updated.Add(current);
+            if (manualSnapshot != null && (showAll || program != null || state != entry.State))
+                changes[entry.Key] = current;
+        }
+        entries = updated;
+        UpdateManualSnapshot(changes);
+        if (render)
+            RenderList();
     }
     async Task ChangeEntriesAsync(IEnumerable<TrayEntry> selected, bool hide, bool asynchronous = true)
     {
-        var targets = selected.DistinctBy(x => x.Key).ToList();
-        foreach (var entry in targets) controller.SetManualVisibility(entry, hide);
-        await controller.ChangeManyAsync(targets, hide, asynchronous);
+        await controller.ChangeManyAsync(selected, hide, asynchronous,
+            completed: entry => controller.SetManualVisibility(entry, hide));
     }
     void ChangeEntries(IEnumerable<TrayEntry> selected, bool hide)
         => ChangeEntriesAsync(selected, hide, asynchronous: false).GetAwaiter().GetResult();

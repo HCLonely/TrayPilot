@@ -34,7 +34,7 @@ const systemWords={
  restoreTitle:['恢复全部系统图标？','Restore all system icons?'],restoreHelp:['恢复主任务栏的系统控件，并清除全部系统隐藏选择，包括尚未出现的项目。强制显示设置会保留。','Restore system controls and clear all hide preferences, including absent controls. Force-show preferences are retained.'],restoreConfirm:['恢复并清除隐藏选择','Restore and clear preferences'],
  recognized:['项当前识别','recognized'],hidden:['项已隐藏','hidden'],waiting:['项等待出现后隐藏','waiting to hide'],configurable:['12 项可配置','12 configurable controls'],retained:['项显示设置已保留，连接成功后重新应用。','visibility preferences retained; applied after connecting.']
 };
-const st=k=>(systemWords[k]||[k,k])[state.language==='en-US'?1:0];
+const st=k=>(systemWords[k]||[k,k])[useEnglish()?1:0];
 const systemState=()=>state.system||{items:[],requested:0,found:0,hidden:0,connected:false};
 const systemItem=bit=>systemState().items.find(i=>i.bit===bit);
 const bitCount=value=>{let n=0;for(;value;value&=value-1)n++;return n};
@@ -66,7 +66,7 @@ function renderSystem(){
  const title=st(sys.connectionWarning?'connectionWarning':'checkBindings');
  setAttr(badge,'title',title);
  setAttr(badge.parentElement,'aria-label',t('systemNav')+(attention?' · '+title:''));
- const affected=sys.items.filter(item=>sys.warnings&item.bit).map(item=>item.name).join(state.language==='en-US'?', ':'、');
+ const affected=sys.items.filter(item=>sys.warnings&item.bit).map(item=>item.name).join(useEnglish()?', ':'、');
  $('#systemConnection').classList.toggle('needs-rebind',attention&&!connecting);
  $('#systemConnection').classList.toggle('loading',connecting);$('#systemConnection').classList.toggle('failed',!connecting&&!sys.connected);
  setHtml($('#systemConnectionIcon'),icon(connecting?'refresh':attention?'ruleWarning':sys.connected?'check':'info'));

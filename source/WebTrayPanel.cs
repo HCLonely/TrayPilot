@@ -38,7 +38,7 @@ internal sealed partial class MainForm
         // Reparent this same control on first use; the browser and DOM are retained.
         var view = new WebView2 { Name = "trayWebView", Size = new(380, 708), Location = new(-4096, -4096), DefaultBackgroundColor = UiTheme.Canvas };
         webTrayView = view; Controls.Add(view); view.CreateControl();
-        panel.Controls.Add(new Label { Name = "trayLoading", Dock = DockStyle.Fill, Text = "TrayPilot\n" + (L.Current == "en-US" ? "Preparing quick controls…" : "正在准备快捷面板…"), ForeColor = UiTheme.Muted, TextAlign = ContentAlignment.MiddleCenter });
+        panel.Controls.Add(new Label { Name = "trayLoading", Dock = DockStyle.Fill, Text = "TrayPilot\n" + (L.UseEnglish ? "Preparing quick controls…" : "正在准备快捷面板…"), ForeColor = UiTheme.Muted, TextAlign = ContentAlignment.MiddleCenter });
         try
         {
             await view.EnsureCoreWebView2Async(webInterface.CoreWebView2.Environment);
@@ -114,7 +114,7 @@ internal sealed partial class MainForm
             if (action == "ready") { webTrayReady = true; PublishTrayState(force: true); return; }
             if (action == "presented")
             { if (webTrayReady) { webTrayPanel!.Controls["trayLoading"]?.Hide(); webTrayView!.Show(); webTrayView.BringToFront(); if (webTrayPanel.Visible) webTrayView.Focus(); webTrayPresented?.TrySetResult(true); } return; }
-            if (action is not ("change" or "restore" or "refresh" or "navigate" or "rulePause" or "visibilityUndo" or "visibilityRetry" or "exitPrepare" or "exitConfirm" or "trayStartup" or "traySelf" or "trayClose" or "trayOpen"))
+            if (action is not ("change" or "restore" or "rehide" or "refresh" or "navigate" or "rulePause" or "visibilityUndo" or "visibilityRetry" or "exitPrepare" or "exitConfirm" or "trayStartup" or "traySelf" or "trayClose" or "trayOpen"))
                 throw new InvalidDataException("Unknown tray action.");
             await HandleWebMessageAsync(e.WebMessageAsJson, webTrayView!.CoreWebView2);
         }
@@ -130,14 +130,31 @@ internal sealed partial class MainForm
     }
     void PublishTrayState(bool force = false)
     {
-        if (!webTrayReady || webTrayView?.CoreWebView2 == null || closing || IsDisposed) return;
-        var data = JsonSerializer.Serialize(new { type = "state", theme = UiTheme.Dark ? "dark" : "light", language = L.Current,
-            busy = busy && webForegroundOperation || webSettingsSaving, paused = controller.Saved.RulesPaused, capacity = webTrayCapacity,
-            startup = cachedStartup, startupError = startupQueryError, showTray = controller.Saved.ShowTrayIcon, operation = WebVisibilityState(),
-            entries = WebEntries().Where(e => e.Pid != Environment.ProcessId).Select(e => { var image = WebImage(e); return new { id = e.Key, name = e.Name, path = e.Path, proc = Path.GetFileName(e.Path), tooltip = e.Tooltip, identity = IconRule.From(e).Label,
-                hidden = e.State == 1, image = image.Image, darkPlate = image.DarkPlate, lightPlate = image.LightPlate }; }) });
-        if (!force && lastTrayState == data) return;
-        lastTrayState = data; webTrayView.CoreWebView2.PostWebMessageAsJson(data);
+        if (webTrayReady && !closing && !IsDisposed)
+            PublishTraySnapshot(LiveIcons().Items, OperationNotice(), force);
+    }
+
+    void PublishTraySnapshot(WebIcon[] icons, string? notice, bool force)
+    {
+        if (!webTrayReady || webTrayView?.CoreWebView2 == null || closing || IsDisposed)
+            return;
+        var current = new TrayPanelState(L.Current, UiTheme.Dark, busy && webForegroundOperation || webSettingsSaving,
+            controller.Saved.RulesPaused, webTrayCapacity, cachedStartup, startupQueryError,
+            controller.Saved.ShowTrayIcon, notice, icons, CurrentOperation);
+        if (!force && current == publishedTray)
+            return;
+        var data = JsonSerializer.Serialize(new
+        {
+            type = "state", theme = current.Dark ? "dark" : "light", language = current.Language,
+            busy = current.Busy, paused = current.Paused, capacity = current.Capacity,
+            startup = current.Startup, startupError = current.StartupError, showTray = current.ShowTray,
+            notice, operation = WebVisibilityState(), entries = icons.Where(e => e.pid != Environment.ProcessId)
+        });
+        publishedTray = current;
+        if (!force && lastTrayState == data)
+            return;
+        lastTrayState = data;
+        webTrayView.CoreWebView2.PostWebMessageAsJson(data);
     }
     void HideWebTray() { webTrayRequested = false; webTrayPanel?.Hide(); }
     void DisposeWebTray()

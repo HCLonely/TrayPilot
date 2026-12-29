@@ -20,7 +20,8 @@ internal sealed partial class MainForm
             var hotkey = new GlobalHotkey(Handle, id);
             id += 2;
             programHotkeys[path] = hotkey;
-            if (!used.Add(keys) || !hotkey.TrySet(true, (Keys)keys)) hotkeyWarning = true;
+            if (!used.Add(keys) || !hotkey.TrySet(true, (Keys)keys))
+                RecordHotkeyFailure(Path.GetFileName(path), (Keys)keys);
         }
     }
 
@@ -39,8 +40,8 @@ internal sealed partial class MainForm
             if (keys == 0) controller.Saved.ProgramHotkeys.Remove(path);
             else controller.Saved.ProgramHotkeys[path] = keys;
             RegisterShortcuts();
-            if (keys != 0 && !programHotkeys[path].TrySet(true, (Keys)keys))
-                throw new IOException(L.T("invalidHotkeyMessage"));
+            if (keys != 0 && !programHotkeys[path].Registered)
+                throw new IOException(HotkeyRegistrationError ?? L.T("invalidHotkeyMessage"));
             controller.Save();
         }
         catch
@@ -61,10 +62,19 @@ internal sealed partial class MainForm
 
     async Task ToggleProgramIconsAsync(string path)
     {
-        if (busy || closing || IsDisposed) return;
+        if (closing || IsDisposed || exitRequested)
+            return;
+        if (busy || dispatchScheduled)
+        {
+            // 切换操作不能只保留最后一次按键；每次执行前都会重新扫描目标程序。
+            pendingShortcuts.Enqueue(() => ToggleProgramIconsAsync(path));
+            return;
+        }
         EnsureUiContext();
         busy = true;
         webForegroundOperation = true;
+        shortcutError = "";
+        retryShowAll = false;
         try
         {
             entries = (await Task.Run(visibilityScanner)).Where(e => e.Pid != Environment.ProcessId).ToList();
@@ -76,11 +86,10 @@ internal sealed partial class MainForm
             await controller.ChangeManyAsync(targets, hidden, completed: e => controller.SetManualVisibility(e, hidden));
             controller.SetManualVisibility(path, hidden);
         }
-        catch (Exception ex) { lastStatus = L.T("operationIncomplete") + ": " + ex.Message; }
+        catch (Exception ex) { shortcutError = L.T("operationIncomplete") + " · " + ex.Message; }
         finally
         {
-            UpdateEntryStates();
-            UpdateStatus();
+            UpdateEntryStatesCore(false, path);
             webForegroundOperation = false;
             CompleteOperation();
             UpdateTimer();

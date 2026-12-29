@@ -1,6 +1,6 @@
 'use strict';
 let programHotkeyPath=null;
-const hotkeyWords=(zh,en)=>state.language==='en-US'?en:zh;
+const hotkeyWords=(zh,en)=>useEnglish()?en:zh;
 function programHotkeyValue(path){return Object.entries(state.programHotkeys||{}).find(([p])=>p.toLowerCase()===path.toLowerCase())?.[1]||0}
 function programHotkeyLabel(path){return hotkeyWords('显示/隐藏快捷键','Show/hide shortcut')+' · '+(programHotkeyValue(path)?preferenceKeyText(programHotkeyValue(path)):hotkeyWords('未设置','Not set'))}
 function shortcutKeyHtml(keys){return keys?preferenceKeyHtml({keys}):'<span class="shortcut-unassigned">'+hotkeyWords('未设置','Not set')+'</span>'}

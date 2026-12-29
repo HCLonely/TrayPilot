@@ -9,7 +9,25 @@ internal sealed partial class MainForm
     bool startupQueryPending;
     int startupQueryVersion;
     internal const int TrayPageSize = 10;
-    bool exitRequested, hotkeyWarning;
+    bool exitRequested;
+    readonly List<string> hotkeyFailures = new();
+    string? HotkeyRegistrationError => hotkeyFailures.Count == 0 ? null :
+        L.T("hotkeyRegistrationFailedMessage") + " " + string.Join(", ", hotkeyFailures);
+
+    void RecordHotkeyFailure(string name, Keys keys)
+    {
+        string label = new KeysConverter().ConvertToString(keys) ?? keys.ToString();
+        hotkeyFailures.Add($"{name} ({label})");
+    }
+
+    string? OperationNotice()
+    {
+        string? registration = HotkeyRegistrationError;
+        if (refreshError.Length == 0 && shortcutError.Length == 0 && registration == null)
+            return null;
+        return string.Join(Environment.NewLine, new[] { refreshError, shortcutError, registration }
+            .Where(message => !string.IsNullOrEmpty(message)));
+    }
 
     void SetupShell(bool initialize) { if (initialize) InitializeTray(); }
     void InitializeTray()
@@ -37,7 +55,16 @@ internal sealed partial class MainForm
         try
         {
             bool enabled = await Task.Run(() => startup.Enabled);
-            if (!closing && !IsDisposed && version == startupQueryVersion) CacheStartup(enabled);
+            if (!closing && !IsDisposed && version == startupQueryVersion)
+            {
+                CacheStartup(enabled);
+                if (!webStartupLoading && !webSettingsSaving && webSettingsDraft != null)
+                {
+                    webStartupError = "";
+                    SyncStartupPreference(enabled);
+                    PublishWebState();
+                }
+            }
         }
         catch (Exception ex)
         {
@@ -70,9 +97,14 @@ internal sealed partial class MainForm
         hideRulesHotkey ??= new GlobalHotkey(Handle, 0x4A21);
         DisposeProgramHotkeys();
         showAllHotkey.Dispose(); mainHotkey.Dispose(); hideRulesHotkey.Dispose();
-        hotkeyWarning = !showAllHotkey.TrySet(controller.Saved.ShowAllHotkeyEnabled, (Keys)controller.Saved.ShowAllHotkey);
-        hotkeyWarning |= !mainHotkey.TrySet(controller.Saved.MainHotkeyEnabled, (Keys)controller.Saved.MainHotkey);
-        hotkeyWarning |= !hideRulesHotkey.TrySet(controller.Saved.HideRulesHotkeyEnabled, (Keys)controller.Saved.HideRulesHotkey);
+        hotkeyFailures.Clear();
+        var saved = controller.Saved;
+        if (!showAllHotkey.TrySet(saved.ShowAllHotkeyEnabled, (Keys)saved.ShowAllHotkey))
+            RecordHotkeyFailure(L.T("showAllIconsHotkey"), (Keys)saved.ShowAllHotkey);
+        if (!mainHotkey.TrySet(saved.MainHotkeyEnabled, (Keys)saved.MainHotkey))
+            RecordHotkeyFailure(L.T("openMainWindowHotkey"), (Keys)saved.MainHotkey);
+        if (!hideRulesHotkey.TrySet(saved.HideRulesHotkeyEnabled, (Keys)saved.HideRulesHotkey))
+            RecordHotkeyFailure(L.T("hideMatchingIconsHotkey"), (Keys)saved.HideRulesHotkey);
         RegisterProgramHotkeys();
     }
 

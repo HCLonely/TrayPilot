@@ -30,7 +30,7 @@ internal sealed partial class MainForm
     {
         if (webStartupCover != null || webPresented || closing || IsDisposed) return;
         webStartupCover = new WebStartupSurface { Dock = DockStyle.Fill, AccessibleRole = AccessibleRole.StatusBar,
-            AccessibleName = L.Current == "en-US" ? "Loading TrayPilot" : "正在加载 TrayPilot" };
+            AccessibleName = L.UseEnglish ? "Loading TrayPilot" : "正在加载 TrayPilot" };
         Controls.Add(webStartupCover); webStartupCover.BringToFront();
     }
 
@@ -52,7 +52,7 @@ internal sealed partial class MainForm
         webStartupCover.Invalidate();
         if (webStartupCover.Controls.Count == 0)
         {
-            var retry = new Button { Text = L.Current == "en-US" ? "Retry" : "重试", AutoSize = true, Anchor = AnchorStyles.None };
+            var retry = new Button { Text = L.UseEnglish ? "Retry" : "重试", AutoSize = true, Anchor = AnchorStyles.None };
             retry.Click += async (_, _) =>
             {
                 DisposeWebInterface(); WebLoaded = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -155,14 +155,23 @@ internal sealed partial class MainForm
         if (active) webPage = page;
         if (!webReady || !webPresented || webInterface == null || webInterface.IsDisposed) return;
         webInterface.Visible = active;
-        if (active) { webInterface.BringToFront(); PublishWebState(force: true); }
+        if (active)
+        {
+            webInterface.BringToFront();
+            PublishWebState();
+        }
+    }
+
+    static string WebImageSignature(TrayEntry entry)
+    {
+        var bytes = entry.LiveIconSnapshot is { Length: > 0 } live ? live : entry.IconSnapshot;
+        return entry.Path + ":" + entry.Started + ":" + (entry.LiveIconSnapshot is { Length: > 0 } ? "live:" : "fallback:") +
+            (bytes is { Length: > 0 } ? Convert.ToHexString(SHA256.HashData(bytes)) : "file");
     }
 
     (string Image, bool DarkPlate, bool LightPlate) WebImage(TrayEntry entry)
     {
-        var bytes = entry.LiveIconSnapshot is { Length: > 0 } live ? live : entry.IconSnapshot;
-        string signature = entry.Path + ":" + entry.Started + ":" + (entry.LiveIconSnapshot is { Length: > 0 } ? "live:" : "fallback:") +
-            (bytes is { Length: > 0 } ? Convert.ToHexString(SHA256.HashData(bytes)) : "file");
+        string signature = WebImageSignature(entry);
         if (webImages.TryGetValue(entry.Key, out var cached) && cached.Signature == signature) return (cached.Image, cached.DarkPlate, cached.LightPlate);
         using var bitmap = TrayImages.Create(entry with { State = 0 }, 64);
         int opaque = 0, white = 0, black = 0;
@@ -184,28 +193,35 @@ internal sealed partial class MainForm
     void PublishWebState(bool force = false)
     {
         if (!webReady || webInterface?.CoreWebView2 == null || webInterface.IsDisposed || IsDisposed || closing) return;
-        var webEntries = WebEntries();
-        var ruleRecords = WebRuleRecords(webEntries);
-        var live = webEntries.Select(e => e.Key).Concat(RuleEditing.Catalog(controller).Select(WebRuleImageKey)).ToHashSet();
-        foreach (var key in webImages.Keys.Where(k => !live.Contains(k)).ToArray()) webImages.Remove(key);
+        var live = LiveIcons();
+        var icons = DisplayedIcons(live);
+        var rules = DisplayedRules(live);
+        var saved = controller.Saved;
+        bool welcome = initialized && !saved.WelcomeDismissed && rules.Count == 0 && saved.Recovery.Count == 0;
+        var current = new DashboardState(webPage, L.Current, UiTheme.Dark, busy && webForegroundOperation,
+            saved.RulesPaused, autoRefreshEnabled, saved.CloseToTray, OperationNotice(), retryShowAll, welcome,
+            icons, rules, CanUndoWebRules(), WebSystemState(), WebSettingsState(),
+            webUpdateState, webUpdateRelease?.Tag, CurrentOperation);
+
+        // 托盘可能需要实时列表，而普通图标页仍在手动刷新模式。
+        PublishTraySnapshot(live.Items, current.Notice, false);
+        if (!force && current == publishedDashboard)
+            return;
+
         var state = JsonSerializer.Serialize(new
         {
-            type = "state", page = webPage, language = L.Current, theme = UiTheme.Dark ? "dark" : "light", busy = busy && webForegroundOperation,
-            paused = controller.Saved.RulesPaused, autoRefresh = autoRefreshEnabled,
-            rules = controller.Saved.HiddenPaths.Count + controller.Saved.HiddenIcons.Count,
-            programHotkeys = controller.Saved.ProgramHotkeys,
-            ruleCatalog = ruleRecords, ruleUndo = CanUndoWebRules(), system = WebSystemState(), settings = WebSettingsState(), about = WebAboutState(),
-            operation = WebVisibilityState(), welcome = initialized && !controller.Saved.WelcomeDismissed && controller.Saved.HiddenPaths.Count == 0 && controller.Saved.HiddenIcons.Count == 0 && controller.Saved.Recovery.Count == 0,
-            entries = webEntries.Select(e =>
-            {
-                var image = WebImage(e);
-                return new { id = e.Key, name = e.Name, proc = Path.GetFileName(e.Path), path = e.Path,
-                    tooltip = e.Tooltip, identity = IconRule.From(e).Label, pid = e.Pid, hidden = e.State == 1, image = image.Image, darkPlate = image.DarkPlate, lightPlate = image.LightPlate,
-                    rule = controller.HasRule(e) ? controller.HasRule(e.Path) ? "program" : "single" : "", temporary = controller.IsTemporarilyShown(e), canTerminate = e.Pid != Environment.ProcessId && !Scanner.IsShellEntry(e) };
-            })
+            type = "state", page = current.Page, language = current.Language, theme = current.Dark ? "dark" : "light",
+            busy = current.Busy, paused = current.Paused, autoRefresh = current.AutoRefresh,
+            closeToTray = current.CloseToTray, notice = current.Notice, canRetryShowAll = current.RetryShowAll, welcome,
+            rules = rules.Count, programHotkeys = saved.ProgramHotkeys, ruleCatalog = rules,
+            ruleUndo = current.RuleUndo, system = current.System, settings = current.Settings,
+            about = WebAboutState(), operation = WebVisibilityState(), entries = icons.Items
         });
-        if (!force && state == lastWebState) return;
-        lastWebState = state; webInterface.CoreWebView2.PostWebMessageAsJson(state); PublishTrayState();
+        publishedDashboard = current;
+        if (!force && state == lastWebState)
+            return;
+        lastWebState = state;
+        webInterface.CoreWebView2.PostWebMessageAsJson(state);
     }
 
     async void OnWebMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
@@ -275,7 +291,9 @@ internal sealed partial class MainForm
             else if (action is "settingsDraft" or "settingsSave" or "settingsCancel" or "settingsStartupRetry" or "aboutCheck" or "aboutLink" or "aboutCopy")
             {
                 var data = await ExecuteWebPreferenceCommand(action, root);
-                PublishWebState(force: true); Reply(requestId, true, data: data); return;
+                PublishWebState();
+                Reply(requestId, true, data: data);
+                return;
             }
             else if (action == "ruleCopyPath")
                 Clipboard.SetText(ResolveWebRule(root.GetProperty("id").GetString()).Path);
@@ -290,42 +308,80 @@ internal sealed partial class MainForm
             else if (action is "ruleValidate" or "ruleSave" or "ruleDelete" or "rulePause" or "ruleApply" or "ruleTemporary" or "ruleUndo")
             {
                 var data = await ExecuteWebRuleCommand(action, root);
-                PublishWebState(force: true); Reply(requestId, true, data: data); return;
+                Reply(requestId, true, data: data);
+                return;
             }
             else if (action is "systemToggle" or "systemForceShow" or "systemRestore" or "systemUndo" or "systemScheme" or "systemReconnect")
             {
                 var data = await ExecuteWebSystemCommand(action, root);
-                PublishWebState(force: true); Reply(requestId, true, data: data); return;
+                Reply(requestId, true, data: data);
+                return;
             }
-            else if (action is "visibilityUndo" or "visibilityRetry" or "terminatePrepare" or "terminate" or "exitPrepare" or "exitConfirm" or "welcomeDismiss" or "trayStartup" or "traySelf" or "trayClose" or "trayOpen")
-            { var data = await ExecuteWebFeedbackCommand(action, root); PublishWebState(force: true); Reply(requestId, true, data: data); return; }
-            else if (action == "autoRefresh") { autoRefreshEnabled = root.GetProperty("value").GetBoolean(); UpdateTimer(); }
+            else if (action is "rehide" or "visibilityUndo" or "visibilityRetry" or "terminatePrepare" or "terminate" or "exitPrepare" or "exitConfirm" or "welcomeDismiss" or "trayStartup" or "traySelf" or "trayClose" or "trayOpen")
+            {
+                var data = await ExecuteWebFeedbackCommand(action, root);
+                PublishWebState();
+                Reply(requestId, true, data: data);
+                return;
+            }
+            else if (action == "retryShowAll")
+            {
+                if (WebReadOnlyPreview || !retryShowAll || dispatchScheduled || exitRequested)
+                    throw new IOException(L.T("operationIncomplete"));
+                await ApplyVisibilityPresetAsync(false);
+                if (retryShowAll)
+                    throw new IOException(shortcutError);
+            }
+            else if (action == "autoRefresh")
+                SetAutoRefresh(root.GetProperty("value").GetBoolean());
             else if (action is "change" or "restore" or "refresh")
             {
                 if (WebReadOnlyPreview && action != "refresh") throw new InvalidOperationException("Read-only preview.");
                 if (WebReadOnlyPreview) { PublishWebState(force: true); Reply(requestId, true); return; }
-                var targets = new List<TrayEntry>();
-                bool hidden = false;
-                if (action == "change")
-                {
-                    var ids = root.GetProperty("ids");
-                    if (ids.GetArrayLength() is < 1 or > 512) throw new InvalidDataException("Invalid target count.");
-                    targets = ids.EnumerateArray().Select(id => ResolveWebEntry(id.GetString())).DistinctBy(x => x.Key).ToList();
-                    hidden = root.GetProperty("hidden").GetBoolean();
-                }
                 if (action is "change" or "restore")
-                { var data = await RunWebVisibilityAsync(action == "restore" ? controller.Saved.Recovery.ToList() : targets, action == "restore" ? false : hidden); PublishWebState(force: true); Reply(requestId, true, data: data); return; }
-                EnsureUiContext(); busy = true; webForegroundOperation = false; PublishWebState();
+                {
+                    List<TrayEntry> targets;
+                    bool hidden = false;
+                    if (action == "change")
+                    {
+                        var ids = root.GetProperty("ids");
+                        if (ids.GetArrayLength() is < 1 or > 512)
+                            throw new InvalidDataException("Invalid target count.");
+                        WebEntries();
+                        targets = ids.EnumerateArray().Select(id => FindWebEntry(id.GetString())).DistinctBy(x => x.Key).ToList();
+                        if (responseCore == webInterface?.CoreWebView2 && webPage == "icons" && manualSnapshot != null)
+                        {
+                            var displayed = manualSnapshot.ToDictionary(entry => entry.Key);
+                            if (targets.Any(entry => !displayed.TryGetValue(entry.Key, out var old) || !Controller.SameInstance(old, entry)))
+                                throw new IOException(L.T("processUnavailableMessage"));
+                        }
+                        hidden = root.GetProperty("hidden").GetBoolean();
+                    }
+                    else
+                    {
+                        targets = controller.Saved.Recovery.ToList();
+                    }
+                    var result = await RunWebVisibilityAsync(targets, hidden);
+                    Reply(requestId, true, data: result);
+                    return;
+                }
+                EnsureUiContext();
+                busy = true;
                 try
                 {
-                    if (action == "change") await ChangeEntriesAsync(targets, hidden);
-                    else if (action == "restore") await controller.RestoreManagedAsync(temporarilyShow: true);
                     await RefreshSnapshotAsync(true, operationOwned: true);
                 }
-                finally { webForegroundOperation = false; UpdateTimer(); CompleteOperation(); }
+                finally
+                {
+                    UpdateTimer();
+                    CompleteOperation();
+                }
+                Reply(requestId, true);
+                return;
             }
             else throw new InvalidDataException("Unknown action.");
-            PublishWebState(force: true); Reply(requestId, true);
+            PublishWebState();
+            Reply(requestId, true);
         }
         catch (RuleSavedException ex)
         {
@@ -339,16 +395,6 @@ internal sealed partial class MainForm
             if (webReady) { PublishWebState(force: true); Reply(requestId, false, ex.Message); }
         }
     }
-
-    // A hidden icon can disappear from the shell's discovery snapshot. Keep its
-    // verified recovery identity addressable until it is restored or its owner exits.
-    List<TrayEntry> WebEntries() => entries.Concat(controller.Saved.Recovery
-        .Where(e => Scanner.SameOwner(e))
-        .Select(e => e with { State = Native.State(e) }).Where(e => e.State is 0 or 1))
-        .DistinctBy(e => e.Key).ToList();
-
-    TrayEntry ResolveWebEntry(string? key) => WebEntries().FirstOrDefault(e => e.Key == key)
-        ?? throw new IOException(L.T("processUnavailableMessage"));
 
     void ReplyWeb(string? id, bool success, string error = "", object? data = null)
     {
@@ -379,7 +425,7 @@ internal sealed class WebStartupSurface : Panel
     internal WebStartupSurface()
     {
         DoubleBuffered = true; ResizeRedraw = true; BackColor = UiTheme.Canvas;
-        AccessibleDescription = L.Current == "en-US" ? "Loading your workspace" : "正在加载工作空间";
+        AccessibleDescription = L.UseEnglish ? "Loading your workspace" : "正在加载工作空间";
         animation.Tick += (_, _) => Invalidate(SpinnerBounds(inflate: true));
     }
     Rectangle SpinnerBounds(bool inflate = false)

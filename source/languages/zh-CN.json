@@ -66,6 +66,7 @@
     "fileVersion": "文件版本",
     "fileVersionInformation": "文件版本信息",
     "none": "无",
+    "iconStateUnavailable": "暂时无法读取 {0} 的图标状态，请稍后重试。",
     "iconRestoreFailedMessage": "无法恢复 {0}。",
     "cannotRead": "无法读取",
     "iconHideFailedMessage": "无法隐藏 {0}（ID={1}, GUID={2}），系统未确认隐藏状态。",

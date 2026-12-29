@@ -16,13 +16,12 @@ internal static class L
         ? CultureInfo.CurrentUICulture.Name : FallbackLanguage;
     internal static string Current { get; private set; } = FallbackLanguage;
     static Dictionary<string, string> strings = new();
-    static readonly Dictionary<string, string> defaults = LoadDefaults();
-    static Dictionary<string, string> LoadDefaults()
-    {
-        using var stream = typeof(L).Assembly.GetManifestResourceStream("TrayPilot.languages.en-US.json")!;
-        return JsonSerializer.Deserialize<Pack>(stream)!.Strings;
-    }
-    internal static Dictionary<string, Pack> Packs()
+    static readonly Dictionary<string, Pack> embedded = LoadEmbedded();
+    static readonly Dictionary<string, string> defaults = embedded[FallbackLanguage].Strings;
+    internal static bool UseEnglish => !Current.Replace('_', '-').Split('-')[0].Equals("zh", StringComparison.OrdinalIgnoreCase);
+
+    // 内置语言资源随程序集固定。只在选择语言和打开设置时重新发现外部包。
+    static Dictionary<string, Pack> LoadEmbedded()
     {
         var packs = new Dictionary<string, Pack>(StringComparer.OrdinalIgnoreCase);
         const string prefix = "TrayPilot.languages.";
@@ -31,6 +30,11 @@ internal static class L
             using var stream = typeof(L).Assembly.GetManifestResourceStream(resource)!;
             packs[resource[prefix.Length..^5]] = JsonSerializer.Deserialize<Pack>(stream)!;
         }
+        return packs;
+    }
+    internal static Dictionary<string, Pack> Packs()
+    {
+        var packs = new Dictionary<string, Pack>(embedded, StringComparer.OrdinalIgnoreCase);
         if (!Directory.Exists(Folder)) return packs;
         string[] files;
         try { files = Directory.GetFiles(Folder, "*.json"); }
@@ -50,7 +54,7 @@ internal static class L
     internal static void Set(string? language)
     {
         var packs = Packs();
-        Current = language != null && packs.ContainsKey(language) ? language : FallbackLanguage;
+        Current = packs.Keys.FirstOrDefault(code => code.Equals(language, StringComparison.OrdinalIgnoreCase)) ?? FallbackLanguage;
         strings = packs.TryGetValue(Current, out var pack) ? pack.Strings : new();
     }
     internal static string T(string key) => strings.TryGetValue(key, out var value) ? value : Default(key);

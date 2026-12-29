@@ -434,7 +434,11 @@ struct Context : std::enable_shared_from_this<Context> {
                     updating=false;
                     return;
                 }
-                LONG request=data->requestId, mask=data->requested, restoreMask=data->restoreRequested, found=0, visible=0;
+                LONG request=data->requestId, mask=data->requested, found=0, visible=0;
+                // Restore is a one-shot action. Only the persistent hide/force preferences
+                // apply to later layout changes and replacement controls. A failed walk
+                // leaves the request unacknowledged so the next tick can still retry it.
+                LONG restoreMask=request!=data->responseId ? data->restoreRequested : 0;
                 for(auto& original:originals) original.touched=false;
                 sharedMicrophoneLocation=false;
                 ZeroMemory(icons,sizeof(icons));

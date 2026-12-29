@@ -27,7 +27,8 @@ Hidden icons disappear from both the taskbar and its overflow menu. **Their appl
 | Manage all icons from one application | Choose program scope when creating a rule; quick controls group icons by application |
 | Find an application | Search by name or path |
 | Stop hiding an icon automatically | Open **Hide rules** and remove its rule |
-| Restore icons hidden by TrayPilot | Choose **Restore all** |
+| Restore icons hidden by TrayPilot | Choose **Restore managed icons** |
+| Hide restored icons again | Choose **Hide again** in **Icon management** or the tray icon’s right-click menu |
 
 Per-program show/hide shortcuts are unassigned by default. Set or clear one from icon details, the icon context menu, or the corresponding rule's context menu. A shortcut toggles all tray icons with the same executable path: hide all if any are visible, otherwise restore all. Restoring keeps hide rules and temporarily shows the program for this session. Bindings remain saved when the program is offline. Include Ctrl or Alt; occupied and duplicate shortcuts are rejected.
 
@@ -46,13 +47,14 @@ Once you add a hide rule, TrayPilot automatically hides matching icons while it 
 If an update changes a single icon’s identity, TrayPilot can flag the rule as **Check icon**. The original icon must be missing and a new identity at the same executable path must persist for at least 30 seconds across four or more consecutive full scans. Open **Hide rules**, choose **Review rules**, then **Rebind** and confirm the replacement. The warning clears if the original icon returns. If the executable path also changed, create a rule for the new path.
 
 - **Show an icon temporarily**: restore it manually to keep it visible for this session. Choose **Hide matching icons** to apply the rules again.
-- **Restore all**: restore only application tray icons hidden by TrayPilot while keeping application hide rules. System-icon visibility and hiding choices are preserved.
+- **Restore managed icons** shows the application icons hidden by TrayPilot. It keeps application hide rules and system-icon settings intact.
+- **Hide again** shows how many icons TrayPilot restored during this session that are still visible. Click it to hide those icons together. Other visible icons, system controls and hide rules stay unchanged. To hide just one restored icon, right-click its row and choose **Hide again**.
 - **Remove a rule permanently**: delete its entry in **Hide rules**.
 - **Exit**: quit without restoring hidden icons by default. Enable **Restore icons on exit** in Settings to restore them when quitting. Rules and remaining recovery records are kept for the next launch.
 
 To hide just one icon from an application that already has an application-wide rule, remove that rule first, then choose **Auto-hide only this icon** for the desired icon.
 
-The list updates every 2.5 seconds by default. Choose **Refresh** if a new icon or state has not appeared yet. Turning off automatic refresh does not pause automatic hiding.
+The application icon list updates every 2.5 seconds by default. With automatic refresh off, the list keeps its current contents and reflects your manual changes. Choose **Refresh** to load the latest list. Background rules, the rule editor and the tray panel continue to use the latest scan.
 
 ## Tray menu, startup and settings
 
@@ -73,7 +75,7 @@ In **Settings**, you can:
 | Show all icons | Ctrl+Alt+S |
 | Hide matching icons | Ctrl+Alt+H |
 
-**Show all icons** reveals detected hidden icons and pauses automatic hiding. Use **Hide matching icons** to resume it. If a hotkey is already in use, choose another combination in Settings.
+**Show all icons** reveals detected hidden icons and pauses automatic hiding. If some icons could not be restored, check the message in the main window and choose **Retry Show all**. Use **Hide matching icons** to resume automatic hiding. If a hotkey is already in use, change the combination shown in the message.
 
 Start with Windows is off by default. Manage it through TrayPilot's Settings or tray menu. If you move the application folder, re-enable startup from its new location.
 
@@ -93,7 +95,7 @@ Keep **Updated compatibility method (recommended)** selected for normal use. The
 
 An exclamation mark beside **System icons** flags a persistent problem applying a preference or detecting a previously hidden volume, network or clock control after a Windows update. Choose **Rebind** to reconnect to the main taskbar and reapply saved preferences. The warning clears after verification. TrayPilot waits for optional controls such as microphone, location and language indicators to appear.
 
-System-icon choices are separate from application hide rules. The main window's **Restore all** restores only application tray icons. **Restore all** in the **System icons** window restores only system controls and clears their saved hiding choices, without affecting application icons or rules. **Show all icons** still clears saved system-icon hiding choices; set them again if you want them hidden later. Both operations retain force-show preferences. **Undo last change** in the system page restores both hide and force-show selections from the previous operation.
+System-icon choices are separate from application hide rules. The main window’s **Restore managed icons** button restores only application tray icons. **Restore all** in the **System icons** window restores only system controls and clears their saved hiding choices, without affecting application icons or rules. **Show all icons** still clears saved system-icon hiding choices; set them again if you want them hidden later. Both operations retain force-show preferences. **Undo last change** in the system page restores both hide and force-show selections from the previous operation.
 
 ## Common questions
 
@@ -111,7 +113,7 @@ Check that it has a tray icon, then choose **Refresh**. Some applications may no
 
 **Icons did not return after an unexpected shutdown.**
 
-Reopen TrayPilot and choose **Restore all**, or restart the affected application. Keep TrayPilot's settings files until your icons are restored.
+Reopen TrayPilot and choose **Restore managed icons**, or restart the affected application. Keep TrayPilot's settings files until your icons are restored.
 
 **What about other Windows versions or secondary monitors?**
 

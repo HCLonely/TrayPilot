@@ -17,7 +17,7 @@ const prefWords={
  about:['关于与更新','About & updates'],aboutSubtitle:['了解 TrayPilot，保持你的工作空间井然有序。','Learn about TrayPilot and keep your workspace organized.'],applicationDescription:['轻巧的 Windows 托盘图标管理工具','A lightweight tray icon manager for Windows'],developer:['开发者','Developer'],platform:['适用平台','Platform'],license:['版权信息','Copyright'],help:['帮助与项目','Help & project'],project:['项目主页','Project home'],usage:['使用说明','Usage guide'],issues:['问题反馈','Report an issue'],releases:['发布记录','Release history'],credits:['系统图标兼容性实现参考了 Windhawk 社区的开源贡献。','System icon compatibility draws on contributions from the Windhawk community.'],diagnostics:['运行诊断信息','Runtime diagnostics'],copy:['复制诊断信息','Copy diagnostics'],copied:['诊断信息已复制','Diagnostics copied'],aboutGuide:['简单、可控的更新','Updates under your control'],aboutGuideHelp:['检查更新只在你点击按钮时进行。','Check for updates only when you click the button.'],updateNote:['发现新版本后前往发布页下载，不自动替换程序、安装或重启。','Download new versions from the release page. No automatic replacement, installation or restart.'],manualUpdates:['更新检查由你手动触发','Updates are checked manually'],
  idle:['尚未检查更新','Updates have not been checked'],checking:['正在检查更新…','Checking for updates…'],current:['当前已是最新版本','Your version is up to date'],new:['发现新版本','New version available'],noRelease:['暂无正式发布版本','No stable release is published'],failed:['更新检查失败','Update check failed'],timeout:['更新检查超时','Update check timed out'],check:['检查更新','Check for updates'],retryUpdate:['重试检查','Try again'],download:['前往发布页下载','Open release download'],updateHelp:['手动检查正式发布版本。','Check for a stable release manually.'],retryHelp:['请检查网络连接，稍后重试。','Check your connection and try again.']
 };
-const pt=k=>(prefWords[k]||[k,k])[state.language==='en-US'?1:0];
+const pt=k=>(prefWords[k]||[k,k])[useEnglish()?1:0];
 const preferenceComparable=p=>p&&JSON.stringify({...p,hotkeys:p.hotkeys.map(h=>({enabled:h.enabled,keys:h.keys}))});
 const preferencesDirty=()=>!!settingsDraft&&preferenceComparable(settingsDraft)!==preferenceComparable(settingsBaseline);
 const preferenceInvalid=()=>settingsDraft?.hotkeys.map((h,i)=>h.enabled&&(!validPreferenceKey(h.keys)||Object.values(state.programHotkeys||{}).includes(h.keys)||settingsDraft.hotkeys.some((o,j)=>i!==j&&o.enabled&&o.keys===h.keys))?i:-1).filter(i=>i>=0)||[];
@@ -28,16 +28,21 @@ function preferenceKeyHtml(h){return (h.text||preferenceKeyText(h.keys)).split('
 function setSettingsTab(tab){if(!['general','appearance','shortcuts'].includes(tab)||state.settings?.saving)return;prefTabScroll.set(settingsTab,$('#prefSettingsBody').scrollTop);settingsTab=tab;renderPreferences();$('#prefSettingsBody').scrollTop=prefTabScroll.get(tab)||0}
 function editPreference(key,value){if(!settingsDraft||state.settings?.saving||pending)return;settingsDraft[key]=value;settingsOperationError='';settingsVersion++;renderPreferences();syncPreferenceDraft()}
 function editPreferenceHotkey(index,enabled,keys){if(!settingsDraft||state.settings?.saving||pending)return;settingsDraft.hotkeys[index]={enabled,keys,text:preferenceKeyText(keys)};settingsOperationError='';settingsVersion++;renderPreferences();syncPreferenceDraft()}
+// 携带开始编辑时的设置值，便于处理托盘保存与网页提交恰好交错的情况。
+function preferenceSubmission(){
+ const {startup,showTrayIcon}=settingsBaseline;
+ return {value:structuredClone(settingsDraft),version:settingsVersion,baseline:{startup,showTrayIcon}};
+}
 function syncPreferenceDraft(){
  settingsSyncCount++;updatePreferencesBusy();
- settingsSync=settingsSync.catch(()=>{}).then(async()=>{try{await send('settingsDraft',{value:structuredClone(settingsDraft),version:settingsVersion})}catch(e){settingsOperationError=e.message}finally{settingsSyncCount--;renderPreferences()}});
+ settingsSync=settingsSync.catch(()=>{}).then(async()=>{try{await send('settingsDraft',preferenceSubmission())}catch(e){settingsOperationError=e.message}finally{settingsSyncCount--;renderPreferences()}});
  return settingsSync;
 }
 async function preferencesRequest(action,data={}){if(pending||state.busy)throw Error(t('busy'));pending++;pendingAction=action;updateBusy();try{return await send(action,data)}finally{pending--;pendingAction='';updateBusy()}}
 async function saveSettings(){
  if(!settingsDraft||state.settings?.saving||pending)return;await settingsSync;
  const invalid=preferenceInvalid();if(invalid.length){renderPreferences();$('#prefErrorSummary').focus();return}
- try{await preferencesRequest('settingsSave',{value:structuredClone(settingsDraft),version:settingsVersion});settingsOperationError='';renderPreferences();toast(pt('saved'))}catch(error){settingsOperationError=error.message;renderPreferences();$('#prefErrorSummary').focus()}
+ try{await preferencesRequest('settingsSave',preferenceSubmission());settingsOperationError='';renderPreferences();toast(pt('saved'))}catch(error){settingsOperationError=error.message;renderPreferences();$('#prefErrorSummary').focus()}
 }
 async function cancelSettings(){if(pending||state.settings?.saving)return;await settingsSync;try{await preferencesRequest('settingsCancel');settingsOperationError='';renderPreferences()}catch(error){settingsOperationError=error.message;renderPreferences()}}
 async function retrySettingsStartup(){try{await send('settingsStartupRetry')}catch(e){toast(e.message,true)}}
@@ -59,7 +64,19 @@ function capturePreferenceKey(e){
 function focusPreferenceError(index){setSettingsTab('shortcuts');$('#pref-key-edit-'+index).focus()}
 function renderPreferences(){
  const model=state.settings;
- if(model){const startupUnchanged=!settingsDraft||settingsDraft.startup===settingsBaseline?.startup;settingsBaseline=structuredClone(model.baseline);if(!settingsDraft||model.version>=settingsVersion){settingsDraft=structuredClone(model.draft);settingsVersion=model.version}else if(startupUnchanged)settingsDraft.startup=settingsBaseline.startup}
+ if(model){
+  if(!settingsDraft||model.version>=settingsVersion){
+   settingsDraft=structuredClone(model.draft);
+   settingsVersion=model.version;
+  }else{
+   for(const key of ['startup','showTrayIcon']){
+    if(settingsDraft[key]===settingsBaseline?.[key]){
+     settingsDraft[key]=model.baseline[key];
+    }
+   }
+  }
+  settingsBaseline=structuredClone(model.baseline);
+ }
  document.querySelectorAll('#settingsPage [data-pref-text],#aboutPage [data-pref-text],.pref-dialog [data-pref-text]').forEach(n=>setText(n,pt(n.dataset.prefText)));
  document.querySelectorAll('.pref-dialog .close-btn').forEach(n=>setAttr(n,'aria-label',pt('close')));
  const tabs=['general','appearance','shortcuts'];for(const tab of tabs){const selected=settingsTab===tab;const node=$('#pref-tab-'+tab);node.classList.toggle('active',selected);setAttr(node,'aria-selected',String(selected));setProperty(node,'tabIndex',selected?0:-1);setProperty($('#pref'+tab[0].toUpperCase()+tab.slice(1)),'hidden',!selected)}

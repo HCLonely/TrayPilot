@@ -4,11 +4,22 @@ namespace TrayPilot;
 
 internal sealed partial class MainForm
 {
-    RuleSnapshot? webRuleUndo;
+    (RuleSnapshot Before, ManualVisibility After)? webRuleUndo;
     string? webRuleUndoCatalog;
 
     static string WebRuleImageKey(RuleReference rule) => "rule:" + rule.Key;
-    string WebRuleSignature() => JsonSerializer.Serialize(RuleEditing.Catalog(controller));
+    string? cachedRuleSignature;
+    long signatureRevision = -1;
+
+    string WebRuleSignature()
+    {
+        if (cachedRuleSignature == null || signatureRevision != controller.Revision)
+        {
+            cachedRuleSignature = JsonSerializer.Serialize(RuleEditing.Catalog(controller));
+            signatureRevision = controller.Revision;
+        }
+        return cachedRuleSignature;
+    }
     bool CanUndoWebRules()
     {
         if (webRuleUndo == null) return false;
@@ -16,7 +27,10 @@ internal sealed partial class MainForm
         webRuleUndo = null; webRuleUndoCatalog = null; return false;
     }
     void RememberWebRules(RuleSnapshot snapshot)
-    { webRuleUndo = snapshot; webRuleUndoCatalog = WebRuleSignature(); }
+    {
+        webRuleUndo = (snapshot, controller.CaptureManualVisibility());
+        webRuleUndoCatalog = WebRuleSignature();
+    }
 
     string[] RebindTargets(RuleReference rule)
     {
@@ -59,8 +73,7 @@ internal sealed partial class MainForm
     (string Image, bool DarkPlate, bool LightPlate) WebRuleImage(RuleReference rule, TrayEntry entry)
     {
         string key = WebRuleImageKey(rule);
-        string signature = entry.Path + ":" + entry.Started + ":" + (entry.IconSnapshot is { Length: > 0 } bytes
-            ? Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)) : "file");
+        string signature = WebImageSignature(entry);
         if (webImages.TryGetValue(key, out var cached) && cached.Signature == signature) return (cached.Image, cached.DarkPlate, cached.LightPlate);
         var image = WebImage(entry);
         webImages[key] = (signature, image.Image, image.DarkPlate, image.LightPlate);
@@ -76,7 +89,7 @@ internal sealed partial class MainForm
         string? targetId = root.TryGetProperty("targetId", out var target) ? target.GetString() : null;
         var rule = originalId == null ? null : ResolveWebRule(originalId);
         var entry = targetId == null ? null : ResolveWebEntry(targetId);
-        if (entry != null && (!Scanner.SameOwner(entry) || Native.State(entry) is not (0 or 1)))
+        if (entry != null && (controller.Tray.Owner(entry) != TrayOwner.Current || controller.Tray.State(entry) is not (0 or 1)))
             throw new IOException(L.T("processUnavailableMessage"));
         string scope = root.GetProperty("scope").GetString() ?? "";
         if (scope is not ("program" or "single")) throw new InvalidDataException("Unknown rule scope.");
@@ -146,14 +159,20 @@ internal sealed partial class MainForm
             else if (action == "ruleUndo")
             {
                 if (!CanUndoWebRules()) throw new IOException(L.T("ruleSelectHint"));
-                RuleEditing.Commit(controller, webRuleUndo!, restoreManual: true); webRuleUndo = null; webRuleUndoCatalog = null;
+                var undo = webRuleUndo!.Value;
+                RuleEditing.Commit(controller, undo.Before, undo.After);
+                webRuleUndo = null;
+                webRuleUndoCatalog = null;
                 if (!controller.Saved.RulesPaused) await controller.ApplyAsync(WebEntries());
             }
             return result;
         }
         finally
         {
-            UpdateEntryStates(); UpdateStatus(); webForegroundOperation = false; CompleteOperation(); UpdateTimer();
+            UpdateEntryStatesCore(false);
+            webForegroundOperation = false;
+            UpdateTimer();
+            CompleteOperation();
         }
     }
 }
