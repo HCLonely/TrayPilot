@@ -75,7 +75,13 @@ internal sealed partial class MainForm
 
     void ApplyLanguage() { Text = L.T("mainWindowTitle"); PublishWebState(force: true); }
     void ShowMainMenu() { if (!closing && !IsDisposed) _ = ShowWebTrayAsync(Cursor.Position); }
-    internal void ActivateMainWindow() => OpenMainWindow();
+    internal void ActivateMainWindow()
+    {
+        // A second EXE launch can signal us before the startup Shown handler runs.
+        // Remember it so the window is not hidden again right after being opened.
+        activatedBeforeShown = true;
+        OpenMainWindow();
+    }
     void OpenMainWindow()
     {
         if (IsDisposed) return;
