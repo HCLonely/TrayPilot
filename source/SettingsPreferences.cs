@@ -1,11 +1,13 @@
 namespace TrayPilot;
 
 internal sealed record SettingsPreferences(string Language, string Theme, bool CloseToTray, bool ShowTrayIcon,
-    bool RestoreOnExit, bool? Startup, bool MainEnabled, Keys MainKeys, bool ShowEnabled, Keys ShowKeys, bool HideEnabled, Keys HideKeys)
+    bool RestoreOnExit, bool? Startup, bool MainEnabled, Keys MainKeys, bool ShowEnabled, Keys ShowKeys, bool HideEnabled, Keys HideKeys,
+    int UiScale, string FontFamily, int FontSize)
 {
     internal static SettingsPreferences Read(SavedState state, bool? startup) => new(state.Language, state.Theme,
         state.CloseToTray, state.ShowTrayIcon, state.RestoreIconsOnExit, startup, state.MainHotkeyEnabled, (Keys)state.MainHotkey,
-        state.ShowAllHotkeyEnabled, (Keys)state.ShowAllHotkey, state.HideRulesHotkeyEnabled, (Keys)state.HideRulesHotkey);
+        state.ShowAllHotkeyEnabled, (Keys)state.ShowAllHotkey, state.HideRulesHotkeyEnabled, (Keys)state.HideRulesHotkey,
+        state.UiScale, state.FontFamily, state.FontSize);
     internal (bool Enabled, Keys Keys)[] Hotkeys => [(MainEnabled, MainKeys), (ShowEnabled, ShowKeys), (HideEnabled, HideKeys)];
     internal int[] InvalidHotkeys => Hotkeys.Select((item, index) => (item, index)).Where(entry => entry.item.Enabled &&
         (!GlobalHotkey.Valid(entry.item.Keys) || Hotkeys.Where((_, index) => index != entry.index).Any(other => other.Enabled && other.Keys == entry.item.Keys)))
@@ -17,6 +19,9 @@ internal sealed record SettingsPreferences(string Language, string Theme, bool C
         state.MainHotkeyEnabled = MainEnabled; state.MainHotkey = (int)MainKeys;
         state.ShowAllHotkeyEnabled = ShowEnabled; state.ShowAllHotkey = (int)ShowKeys;
         state.HideRulesHotkeyEnabled = HideEnabled; state.HideRulesHotkey = (int)HideKeys;
+        state.UiScale = UiScale is >= SavedState.MinUiScale and <= SavedState.MaxUiScale ? UiScale : 100;
+        state.FontFamily = SavedState.NormalizeFontFamily(FontFamily);
+        state.FontSize = FontSize is >= SavedState.MinFontSize and <= SavedState.MaxFontSize ? FontSize : 14;
     }
 }
 
